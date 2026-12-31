@@ -19,7 +19,10 @@ import fake_server as fake
 from PyQt6.QtCore import QCoreApplication
 
 from core import history, i18n, knowledge, llm_client, updates
+import numpy as np
+
 from core import voice
+from core.audio_listener import PhraseDetector
 from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
 from core.llm_client import ApiError, LLMClient, fetch_models, short_name
@@ -238,6 +241,40 @@ class LLMTest(unittest.TestCase):
                 fetch_models(url, "k")
         with self.assertRaisesRegex(ApiError, "401"):
             fetch_models(fake.URL, "bad")
+
+
+class PhraseTest(unittest.TestCase):
+    """Фраза должна закрываться и в шумной комнате."""
+
+    def play(self, detector, *parts):
+        """Кусками по 50 мс: (громкость, секунды). Возвращает время каждой готовой фразы."""
+        moment, ready, noise = 0.0, [], np.random.default_rng(1)
+        for level, seconds in parts:
+            for _ in range(round(seconds / 0.05)):
+                # У речи между слогами провалы, у шума громкость ровная.
+                pcm = (noise.normal(0, level, 800) * 32767).astype(np.int16).tobytes()
+                moment += 0.05
+                if detector.feed(pcm, 0.05):
+                    ready.append(round(moment, 2))
+        return ready
+
+    def test_noise_does_not_hold_the_phrase(self):
+        talk = [(0.12, 0.2), (0.02, 0.1)] * 5  # 1,5 с речи поверх гула 0,02
+        parts = [(0.02, 2), *talk, (0.02, 6)]
+        plain = self.play(PhraseDetector(0.008, 0.5, 18), *parts)
+        self.assertEqual(plain, [])  # постоянный порог: гул принят за речь
+        ready = self.play(PhraseDetector(0.008, 0.5, 18, adaptive=True), *parts)
+        self.assertEqual(len(ready), 1)
+        self.assertLess(ready[0], 4.1)  # речь кончилась на 3,4–3,5 с
+
+    def test_quiet_room_and_finish(self):
+        detector = PhraseDetector(0.008, 0.5, 18, adaptive=True)
+        self.assertEqual(len(self.play(detector, (0.001, 1), (0.1, 1), (0.001, 1))), 1)
+        self.assertIsNone(detector.finish())  # нечего закрывать
+        self.assertEqual(self.play(detector, (0.1, 0.6)), [])
+        self.assertTrue(detector.speaking)
+        self.assertTrue(detector.finish())
+        self.assertFalse(detector.speaking)
 
 
 class SpeechTest(unittest.TestCase):

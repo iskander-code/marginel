@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -162,6 +162,7 @@ DEFAULTS: dict = {
         "focus_input": "Ctrl+Alt+A",
         "listen": "Ctrl+Shift+L",
         "voice": "Ctrl+Alt+M",
+        "voice_done": "Ctrl+Alt+D",
         "click_through": "Ctrl+Shift+C",
         "expand": "Ctrl+Alt+Enter",
         "prompter": "Ctrl+Shift+T",

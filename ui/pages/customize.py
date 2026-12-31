@@ -30,6 +30,7 @@ HOTKEY_TITLES = {
     "focus_input": "Напечатать вопрос",
     "listen": "Слушать звук",
     "voice": "Управлять голосом",
+    "voice_done": "Я договорил",
     "click_through": "Клики сквозь окно",
     "expand": "Размер окна",
     "prompter": "Суфлёр",

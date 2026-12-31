@@ -42,6 +42,7 @@ log = logging.getLogger("overlay")
 DIALOG_MESSAGES = 8
 MAX_SHOTS = 3
 CALL_SECONDS = 8.0  # сколько ждать команду после одного обращения
+VOICE_SILENCE = 0.5  # после какой паузы команда считается законченной
 VOICE_STEPS = 3     # на сколько шагов меняют скорость «быстрее» и «медленнее»
 CLIP_CHARS = 20_000
 SPEAKERS = {"system": "Собеседник", "mic": "Я"}
@@ -583,6 +584,7 @@ class Controller(QObject):
             "ask_clipboard": self.ask_clipboard,
             "listen": self.toggle_listening,
             "voice": self.toggle_voice,
+            "voice_done": self.finish_phrase,
             "opacity_up": lambda: self.set_opacity(self.config["ui"]["opacity"] + 5),
             "opacity_down": lambda: self.set_opacity(self.config["ui"]["opacity"] - 5),
         }
@@ -1119,11 +1121,13 @@ class Controller(QObject):
         if needed and not self.voice:
             # Команды говорят на языке интерфейса, а не на языке собеседника.
             audio = {
-                **self.config["audio"], "source": "mic", "silence_seconds": 0.7,
+                **self.config["audio"], "source": "mic", "silence_seconds": VOICE_SILENCE,
                 "language": i18n.current(),
             }
             self.voice = AudioListener(audio, self.config.stt_key(), self)
             self.voice.phrase.connect(self._on_voice)
+            self.voice.speaking.connect(self._on_speaking)
+            self.voice.status.connect(self._on_voice_status)
             self.voice.failed.connect(self._on_voice_failed)
             self.voice.finished.connect(self._on_voice_finished)
             self.voice.start()
@@ -1132,6 +1136,26 @@ class Controller(QObject):
         # Сказанное не программе нигде не остаётся: ни в истории, ни в разговоре.
         if self.sender() is self.voice and self.session:
             self._obey(text)
+
+    def finish_phrase(self) -> None:
+        """Человек договорил: паузу не ждём, и обращение уже не нужно."""
+        if not self.voice_on:
+            self.overlay.notice(t("Управление голосом выключено"), 2500)
+            return
+        listener = self.voice or self.listener
+        if listener is None or not listener.busy:
+            self.overlay.notice(t("Сначала скажите команду или вопрос"), 2500)
+            return
+        self._called = time.monotonic() + CALL_SECONDS
+        listener.finish()
+
+    def _on_speaking(self, active: bool) -> None:
+        self._on_voice_status(t("Говорите…") if active else "")
+
+    def _on_voice_status(self, text: str) -> None:
+        # В суфлёре читают вслух: надпись мигала бы на каждой фразе.
+        if self.sender() is self.voice and not self.overlay.prompting:
+            self.overlay.notice(text, 20000 if text else 1)
 
     def _on_voice_failed(self, text: str) -> None:
         if self.sender() is self.voice:

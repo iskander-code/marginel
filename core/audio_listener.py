@@ -21,6 +21,8 @@ log = logging.getLogger("overlay")
 TARGET_RATE = 16000
 PREROLL_SECONDS = 0.3   # сохраняем начало слова до срабатывания порога
 MIN_SPEECH_SECONDS = 0.3
+NOISE_SECONDS = 4.0     # за какое время оценивается фоновый шум микрофона
+NOISE_FACTOR = 2.0      # во сколько раз речь должна быть громче фона
 # Whisper выдаёт эти строки на шуме и музыке.
 HALLUCINATIONS = ("продолжение следует", "субтитры", "спасибо за просмотр", "thanks for watching")
 
@@ -73,14 +75,39 @@ def to_wav(samples: np.ndarray) -> bytes:
 
 
 class PhraseDetector:
-    """Детектор речи по порогу RMS: фраза закрывается после паузы или по лимиту длины."""
+    """Детектор речи по порогу RMS: фраза закрывается после паузы или по лимиту длины.
 
-    def __init__(self, threshold: float, silence: float, max_seconds: float):
+    adaptive: порог поднимается над фоновым шумом. Иначе гул вентилятора громче порога
+    считается речью, и фраза тянется до лимита длины.
+    """
+
+    def __init__(self, threshold: float, silence: float, max_seconds: float, adaptive=False):
+        self.adaptive = adaptive
+        self._levels: deque[tuple[float, float]] = deque()
         self.threshold = threshold
         self.silence = silence
         self.max_seconds = max_seconds
         self._preroll: deque[tuple[bytes, float]] = deque()
         self._reset()
+
+    @property
+    def speaking(self) -> bool:
+        return self._voiced >= MIN_SPEECH_SECONDS
+
+    def finish(self) -> bytes | None:
+        """Закрывает фразу сразу, не дожидаясь паузы."""
+        phrase = b"".join(self._chunks) if self.speaking else None
+        self._reset()
+        return phrase
+
+    def _limit(self, rms: float, seconds: float) -> float:
+        if not self.adaptive:
+            return self.threshold
+        self._levels.append((rms, seconds))
+        while sum(s for _, s in self._levels) > NOISE_SECONDS:
+            self._levels.popleft()
+        # Между словами голос стихает до уровня фона, поэтому фон — это минимум.
+        return max(self.threshold, NOISE_FACTOR * min(level for level, _ in self._levels))
 
     def _reset(self) -> None:
         self._chunks: list[bytes] = []
@@ -92,7 +119,7 @@ class PhraseDetector:
         if pcm:
             samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
             rms = float(np.sqrt(np.mean(samples**2))) / 32768
-        loud = rms >= self.threshold
+        loud = rms >= self._limit(rms, seconds) if pcm else False
 
         if not self._chunks:
             if not loud:
@@ -115,9 +142,7 @@ class PhraseDetector:
             self._quiet += seconds
 
         if self._quiet >= self.silence or self._length >= self.max_seconds:
-            phrase = b"".join(self._chunks) if self._voiced >= MIN_SPEECH_SECONDS else None
-            self._reset()
-            return phrase
+            return self.finish()
         return None
 
 
@@ -126,12 +151,15 @@ class AudioListener(QThread):
     status = pyqtSignal(str)     # ход работы
     listening = pyqtSignal(bool)  # захват реально начался / закончился
     failed = pyqtSignal(str)
+    speaking = pyqtSignal(bool)  # в микрофон начали и закончили говорить
 
     def __init__(self, audio: dict, stt_key: str, parent=None):
         super().__init__(parent)
         self._cfg = dict(audio)
         self._key = stt_key
         self._stop = threading.Event()
+        self._finish = threading.Event()
+        self._speaking = self._recognizing = False
         self._phrases: queue.Queue = queue.Queue(maxsize=4)
         source = self._cfg["source"]
         self._sources = ("system", "mic") if source == "both" else (source,)
@@ -139,6 +167,15 @@ class AudioListener(QThread):
     @property
     def uses_mic(self) -> bool:
         return "mic" in self._sources
+
+    @property
+    def busy(self) -> bool:
+        """В микрофон говорят, или сказанное ещё распознаётся."""
+        return self._speaking or self._recognizing or not self._phrases.empty()
+
+    def finish(self) -> None:
+        """Человек договорил: не ждать паузы."""
+        self._finish.set()
 
     def stop(self) -> None:
         self._stop.set()
@@ -202,6 +239,7 @@ class AudioListener(QThread):
                     self._cfg["rms_threshold"],
                     self._cfg["silence_seconds"],
                     self._cfg["max_phrase_seconds"],
+                    adaptive=source == "mic",
                 )
                 for source in streams
             }
@@ -217,6 +255,11 @@ class AudioListener(QThread):
                     last[source] = time.monotonic()
                 except queue.Empty:
                     pass
+                if self._finish.is_set():
+                    self._finish.clear()
+                    if "mic" in detectors:
+                        self._ready(streams, "mic", detectors["mic"].finish())
+                        self._report(False)
                 now = time.monotonic()
                 for source, moment in last.items():
                     # Когда ничего не играет, WASAPI не присылает данных: это тоже тишина.
@@ -230,6 +273,7 @@ class AudioListener(QThread):
                         self.status.emit(t("Устройство звука сменилось, переключаюсь…"))
                         return
         finally:
+            self._report(False)
             with _portaudio:
                 for stream, _, _ in streams.values():
                     try:
@@ -269,7 +313,16 @@ class AudioListener(QThread):
         return stream, channels, rate
 
     def _feed(self, detectors, streams, source: str, pcm: bytes, seconds: float) -> None:
-        ready = detectors[source].feed(pcm, seconds)
+        self._ready(streams, source, detectors[source].feed(pcm, seconds))
+        if source == "mic":
+            self._report(detectors[source].speaking)
+
+    def _report(self, speaking: bool) -> None:
+        if speaking != self._speaking:
+            self._speaking = speaking
+            self.speaking.emit(speaking)
+
+    def _ready(self, streams, source: str, ready: bytes | None) -> None:
         if ready:
             _, channels, rate = streams[source]
             self._enqueue((source, to_mono16k(ready, channels, rate)))
@@ -299,6 +352,7 @@ class AudioListener(QThread):
                     source, samples = self._phrases.get(timeout=0.2)
                 except queue.Empty:
                     continue
+                self._recognizing = True
                 try:
                     self.status.emit(t("Распознаю…"))
                     text = self._recognize(samples)
@@ -306,6 +360,8 @@ class AudioListener(QThread):
                     if not self._stop.is_set():
                         self.failed.emit(t("Распознавание речи: {0}", describe_error(exc)))
                     continue
+                finally:
+                    self._recognizing = False
                 if self._stop.is_set():
                     return
                 self.status.emit("")

@@ -310,6 +310,21 @@ class AppTest(unittest.TestCase):
         self.say("Компьютер, выключи голос")
         self.assertEqual((self.c.voice, self.c.voice_on), (None, False))
 
+    def test_done_speaking_key(self):
+        self.key("voice_done")
+        self.assertIn("выключено", self.o.model.full_text())
+        self.voice()
+        self.key("voice_done")
+        self.assertIn("Сначала", self.o.model.full_text())
+        self.c.voice._speaking = True
+        self.c.voice.speaking.emit(True)
+        self.assertIn("Говорите", self.o.model.full_text())
+        self.key("voice_done")
+        self.assertTrue(self.c.voice._finish.is_set())
+        self.say("что такое очередь")  # клавиша заменяет обращение
+        self.ready()
+        self.assertEqual(self.c.turns[-1].question, "Что такое очередь")
+
     def test_every_voice_command_is_wired(self):
         self.voice()
         skip = {"end", "voice_off", "wipe", "screenshot", "add_screenshot", "listen_on"}
