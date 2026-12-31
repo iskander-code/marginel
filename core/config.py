@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -107,6 +107,7 @@ DEFAULTS: dict = {
     "save_history": True,
     "auto_export": True,
     "auto_summary": True,
+    "auto_update": True,
     "export_dir": "",  # пусто — папка exports рядом с приложением
     "request_timeout": 90,
     "first_answer_timeout": 25,  # сколько ждать начала ответа, если есть резервная модель

@@ -15,6 +15,7 @@ DefaultDirName={localappdata}\Programs\Marginel
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 AppMutex=MarginelRunning
+SetupMutex=MarginelSetup
 MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -54,9 +55,16 @@ Name: "{userdesktop}\Marginel"; Filename: "{app}\Marginel.exe"; Tasks: desktopic
 Name: "{userstartup}\Marginel"; Filename: "{app}\Marginel.exe"; Tasks: autostart
 
 [Run]
-Filename: "{app}\Marginel.exe"; Description: "{cm:LaunchProgram,Marginel}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Marginel.exe"; Parameters: "--installed"; Description: "{cm:LaunchProgram,Marginel}"; Flags: nowait postinstall skipifsilent
+; Обновление из самой программы: открыть её снова.
+Filename: "{app}\Marginel.exe"; Parameters: "--installed"; Flags: nowait; Check: Relaunch
 
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if (Step = usPostUninstall) and DirExists(ExpandConstant('{localappdata}\Marginel')) then

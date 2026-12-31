@@ -1,20 +1,24 @@
 """Ядро без окон: настройки, резервные модели, материалы, история, клавиши."""
 import base64
 import ctypes
+import hashlib
 import json
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
 
 import fake_server as fake
 from PyQt6.QtCore import QCoreApplication
 
-from core import history, i18n, knowledge, llm_client
+from core import history, i18n, knowledge, llm_client, updates
 from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
 from core.llm_client import ApiError, LLMClient, fetch_models
@@ -286,6 +290,82 @@ class LanguageTest(Files):
         except ApiError as exc:
             return str(exc)
         return ""
+
+
+class UpdateTest(Files):
+    """Настоящий HTTP: описание релиза и файл отдаёт локальный сервер."""
+
+    def setUp(self):
+        super().setUp()
+        self.body, self.tag = b"new installer", "v99.0.1"
+        self.digest = "sha256:" + hashlib.sha256(self.body).hexdigest()
+        test = self
+
+        class Release(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                test.hits.append(self.path)
+                name = f"Marginel-Setup-{test.tag[1:]}.exe"
+                data = test.body if self.path.startswith("/files/") else json.dumps({
+                    "tag_name": test.tag,
+                    "assets": [{"name": name, "digest": test.digest,
+                                "browser_download_url": f"{test.source}{name}"}],
+                }).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.hits: list[str] = []
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Release)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        root = f"http://127.0.0.1:{server.server_port}"
+        self.source = f"{root}/files/"
+        for name, value in (("LATEST", f"{root}/latest"), ("FILES", self.source),
+                            ("FOLDER", self.dir / "updates")):
+            patch = mock.patch.object(updates, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_download_once_then_install_once(self):
+        started = []
+        self.assertEqual(updates.fetch(started.append), "99.0.1")
+        info = updates.pending()
+        self.assertEqual((started, info["tried"]), (["99.0.1"], False))
+        updates.fetch(started.append)
+        self.assertEqual(sum(h.startswith("/files/") for h in self.hits), 1)
+        with mock.patch.object(updates.subprocess, "Popen") as run:
+            self.assertTrue(updates.install(info))
+        self.assertIn("/RELAUNCH=1", run.call_args[0][0])
+        self.assertTrue(updates.pending()["tried"])
+
+    def test_wrong_file_is_never_ready(self):
+        self.digest = "sha256:" + "0" * 64
+        with self.assertRaises(ValueError):
+            updates.fetch(lambda _v: None)
+        self.assertEqual(list((self.dir / "updates").iterdir()), [])
+        self.digest = ""
+        with self.assertRaises(ValueError):
+            updates.fetch(lambda _v: None)
+        self.digest, self.source = "sha256:" + "0" * 64, "https://example.com/"
+        with self.assertRaises(ValueError):
+            updates.fetch(lambda _v: None)
+
+    def test_file_changed_after_download(self):
+        updates.fetch(lambda _v: None)
+        (self.dir / "updates" / updates.pending()["file"]).write_bytes(b"other")
+        self.assertEqual(updates.pending(), {})
+        updates.clean()
+        self.assertEqual(list((self.dir / "updates").iterdir()), [])
+
+    def test_same_or_older_version_is_ignored(self):
+        for self.tag in (f"v{updates.APP_VERSION}", "v0.9.9", "nightly"):
+            self.assertEqual(updates.fetch(lambda _v: None), "")
+        self.assertFalse((self.dir / "updates").exists())
 
 
 class HotkeyTest(unittest.TestCase):

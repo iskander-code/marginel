@@ -16,7 +16,7 @@ from ui.pages.customize import CustomizePage
 from ui.pages.help import HelpPage
 from ui.pages.history import HistoryPage
 from ui.pages.home import HomePage
-from ui.widgets import NavButton, label
+from ui.widgets import Button, NavButton, label
 
 SIDEBAR = 96
 RADIUS = 14
@@ -33,6 +33,7 @@ class TitleBar(QWidget):
 class Launcher(QWidget):
     quit_requested = pyqtSignal()
     home_shown = pyqtSignal()
+    update_requested = pyqtSignal()
 
     def __init__(self, config: Config, store: HistoryStore):
         # Tool: окна нет на панели задач и в Alt+Tab. Вернуть его можно значком в трее.
@@ -99,6 +100,16 @@ class Launcher(QWidget):
         holder.setContentsMargins(32, 0, 32, 6)
         holder.addWidget(self.notice)
         main.addLayout(holder)
+        self.update_bar = QWidget()
+        line = QHBoxLayout(self.update_bar)
+        line.setContentsMargins(32, 0, 32, 8)
+        self.update_text = label("", "muted")
+        self.update_button = Button(t("Обновить"))
+        self.update_button.clicked.connect(self.update_requested)
+        line.addWidget(self.update_text, 1)
+        line.addWidget(self.update_button)
+        self.update_bar.hide()
+        main.addWidget(self.update_bar)
         main.addWidget(self.stack, 1)
         grip = QSizeGrip(self)
         grip.setFixedSize(14, 14)
@@ -153,6 +164,12 @@ class Launcher(QWidget):
     def show_notice(self, text: str) -> None:
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
+
+    def offer_update(self, version: str) -> None:
+        self.update_text.setText(
+            t("Готова версия {0}. Программа закроется и через несколько секунд откроется снова.", version)
+        )
+        self.update_bar.show()
 
     def present(self) -> None:
         self.show()

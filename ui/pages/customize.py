@@ -10,9 +10,9 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QSlider, QSpinBox, QWidget,
 )
 
-from core import i18n
+from core import i18n, updates
 from core.audio_listener import local_whisper_available, loopback_devices
-from core.config import APP_NAME, MAX_FALLBACKS, PRESETS, THINKING, Config, is_local
+from core.config import APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, THINKING, Config, is_local
 from core.hotkeys import parse_hotkey
 from core.i18n import UI_LANGUAGES, t
 from core.llm_client import describe_error, fetch_models
@@ -62,6 +62,7 @@ class Note(QLabel):
 class CustomizePage(Page):
     changed = pyqtSignal()          # настройки уже в config, можно применять
     opacity_changed = pyqtSignal(int)
+    update_check_requested = pyqtSignal()
     recording = pyqtSignal(bool)    # на время записи глобальные клавиши отключаются
     _models_loaded = pyqtSignal(object, list, str)
     _devices_loaded = pyqtSignal(list)
@@ -82,6 +83,8 @@ class CustomizePage(Page):
             "session": self._session_card(),
             "hotkeys": self._hotkeys_card(),
         }
+        if updates.installed():
+            self.sections["updates"] = self._updates_card()
         for card in self.sections.values():
             self.body.addWidget(card)
         self.body.addStretch(1)
@@ -358,6 +361,23 @@ class CustomizePage(Page):
         card.row("", self.auto_answer)
         return card
 
+    def _updates_card(self) -> Card:
+        card = Card(t("Обновления"), t("Установлена версия {0}.", APP_VERSION))
+        self.auto_update = self._check(
+            t("Скачивать новые версии и ставить при запуске"), self.config["auto_update"]
+        )
+        check = Button(t("Проверить сейчас"))
+        check.clicked.connect(self.update_check_requested)
+        self.update_note = self._note()
+        card.row("", self.auto_update)
+        card.row("", check)
+        card.row("", self.update_note)
+        return card
+
+    def show_update(self, text: str) -> None:
+        if "updates" in self.sections:
+            self.update_note.setText(text)
+
     def _hotkeys_card(self) -> Card:
         card = Card(t("Горячие клавиши"), t("Нажмите на сочетание, чтобы заменить его."))
         self.hotkeys: dict[str, HotkeyField] = {}
@@ -436,6 +456,8 @@ class CustomizePage(Page):
         config["save_history"] = self.save_history.isChecked()
         config["auto_export"] = self.auto_export.isChecked()
         config["auto_summary"] = self.auto_summary.isChecked()
+        if "updates" in self.sections:
+            config["auto_update"] = self.auto_update.isChecked()
         config["export_dir"] = self.export_dir.text().strip()
         config["clipboard_watch"] = self.clipboard.isChecked()
         config["screen"].update(

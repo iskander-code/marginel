@@ -25,7 +25,7 @@ from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, QProces
 from PyQt6.QtGui import QCursor, QGuiApplication, QIcon, QImage
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from core import winapi
+from core import updates, winapi
 from core.audio_listener import AudioListener, local_whisper_available
 from core.config import APP_DIR, APP_NAME, DATA_DIR, FROZEN, Config, is_local
 from core.history import HistoryStore, export, summary_messages
@@ -143,10 +143,10 @@ class Controller(QObject):
     shot_ready = pyqtSignal(object, str, str, bool)  # сессия, снимок, ошибка, отправить сразу
     knowledge_ready = pyqtSignal(int, object)
 
-    def __init__(self, app: QApplication):
+    def __init__(self, app: QApplication, config: Config | None = None):
         super().__init__()
         self.app = app
-        self.config = Config()
+        self.config = config or Config()
         self.store = HistoryStore()
         self.guard = CaptureGuard(self.config["ui"]["hide_from_capture"])
         self.guard.failed.connect(self._capture_warning)
@@ -159,6 +159,7 @@ class Controller(QObject):
         self.llm.finished.connect(self._on_finished)
         self.llm.failed.connect(self._on_failed)
         self.restart = False
+        self.updating = False
         self._language = self.config["ui"]["language"]
         self.request = 0          # номер текущего запроса, 0 — свободны
         self.turns: list[Turn] = []
@@ -183,6 +184,11 @@ class Controller(QObject):
         self._build_overlay()
         self._build_launcher()
         self._build_tray()
+        self.updater = updates.Updater(lambda: self.config["auto_update"], self)
+        self.updater.status.connect(self.launcher.customize.show_update)
+        self.updater.ready.connect(self.launcher.offer_update)
+        self.launcher.customize.update_check_requested.connect(self.updater.check)
+        self.launcher.update_requested.connect(self.install_update)
         self.hotkeys: HotkeyManager | None = None
         self._sound_used = self._sound_settings()
         self._checked: tuple | None = None   # настройки, для которых связь проверена
@@ -247,6 +253,11 @@ class Controller(QObject):
         self._start_hotkeys()
         self.load_knowledge()
         self.launcher.present()
+        if updates.installed():
+            waiting = updates.pending()
+            if waiting:  # прошлая установка сорвалась или автообновление выключено
+                self.launcher.offer_update(waiting["version"])
+            self.updater.start()
         if self.config.load_error:
             self.report(self.config.load_error)
 
@@ -377,6 +388,13 @@ class Controller(QObject):
 
     def _sound_settings(self) -> tuple:
         return (json.dumps(self.config["audio"], sort_keys=True), self.config.stt_key())
+
+    def install_update(self) -> None:
+        if self.session:
+            self.launcher.show_notice(t("Завершите сессию, чтобы обновить программу."))
+            return
+        self.updating = True
+        self.app.quit()
 
     def _relaunch(self) -> None:
         """Язык меняется перезапуском: так все окна собираются заново."""
@@ -984,12 +1002,29 @@ def main() -> int:
     if not lock.tryLock(100):
         winapi.message(APP_NAME, t("{0} уже запущен. Ищите значок в трее, рядом с часами.", APP_NAME))
         return 1
-    winapi.mark_running(f"{APP_NAME}Running")  # по этой метке установщик просит закрыть программу
-    controller = Controller(app)
+    # Установщик открывает программу сам, ещё не закрывшись, и передаёт --installed.
+    if "--installed" not in sys.argv and winapi.is_marked(f"{APP_NAME}Setup"):
+        winapi.message(APP_NAME, t("{0} обновляется и сейчас откроется.", APP_NAME))
+        return 1
+    config = Config()
+    if updates.installed():
+        updates.clean()
+        waiting = updates.pending()
+        if waiting and config["auto_update"] and not waiting["tried"] and updates.install(waiting):
+            return 0
+    # По этой метке установщик просит закрыть программу.
+    mark = winapi.mark_running(f"{APP_NAME}Running")
+    controller = Controller(app, config)
     install_error_hooks(controller)
     QTimer.singleShot(0, controller.start)
     code = app.exec()
-    if controller.restart:
+    waiting = updates.pending() if controller.updating else {}
+    if waiting:
+        winapi.unmark(mark)
+        lock.unlock()
+        if updates.install(waiting):
+            return code
+    if controller.restart or controller.updating:
         lock.unlock()
         QProcess.startDetached(sys.executable, [] if FROZEN else [str(APP_DIR / "main.py")])
     return code

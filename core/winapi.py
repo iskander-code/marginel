@@ -162,6 +162,24 @@ def message(title: str, text: str) -> None:
     ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
 
 
-def mark_running(name: str) -> None:
-    """Именованный мьютекс живёт до выхода из процесса."""
-    ctypes.windll.kernel32.CreateMutexW(None, False, name)
+_kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel.CreateMutexW.restype = _kernel.OpenMutexW.restype = wintypes.HANDLE
+_kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+_kernel.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+_kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+def mark_running(name: str) -> int:
+    """Именованный мьютекс живёт до unmark() или до выхода из процесса."""
+    return _kernel.CreateMutexW(None, False, name)
+
+
+def unmark(handle: int) -> None:
+    _kernel.CloseHandle(handle)
+
+
+def is_marked(name: str) -> bool:
+    handle = _kernel.OpenMutexW(0x100000, False, name)  # SYNCHRONIZE
+    if handle:
+        _kernel.CloseHandle(handle)
+    return bool(handle)
