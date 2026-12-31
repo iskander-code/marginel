@@ -153,6 +153,7 @@ class Prompter(QWidget):
     """Полоска суфлёра: текст, пауза, выход и имя модели."""
 
     close_requested = pyqtSignal()
+    voice_requested = pyqtSignal()
 
     def __init__(self, speed: int):
         super().__init__()
@@ -175,7 +176,8 @@ class Prompter(QWidget):
         buttons.addStretch(1)
         self.pause = tool(self.toggle_pause)
         self.back = tool(self.close_requested.emit, t("Выйти из суфлёра"))
-        for button in (self.pause, self.back):
+        self.mic = tool(self.voice_requested.emit, t("Выключить управление голосом"))
+        for button in (self.mic, self.pause, self.back):
             button.setIconSize(QSize(16, 16))
             buttons.addWidget(button)
         side.addLayout(buttons)
@@ -243,8 +245,11 @@ class Prompter(QWidget):
         self.script.sync()
 
     def change_speed(self, steps: int) -> None:
+        self.set_speed(self.script.speed + steps * STEP)
+
+    def set_speed(self, speed: int) -> None:
         low, high = PROMPTER_SPEED
-        self.script.speed = max(low, min(high, self.script.speed + steps * STEP))
+        self.script.speed = max(low, min(high, speed))
         self.notice(t("{0} слов/мин", self.script.speed))
 
     def wheelEvent(self, event):

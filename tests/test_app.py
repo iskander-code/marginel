@@ -244,6 +244,103 @@ class AppTest(unittest.TestCase):
             self.assertIn("резерв", self.o.chat.turns[-1]._info.text())
         self.c.config["first_answer_timeout"] = 25
 
+    def say(self, text):
+        self.c.voice.phrase.emit("mic", text)
+
+    def voice(self):
+        """Включает режим с микрофоном, которого на самом деле нет."""
+        class Silent(main.AudioListener):
+            def start(self):
+                pass
+
+        real, audio = main.AudioListener, self.c.config["audio"]
+        saved = dict(audio)
+        main.AudioListener = Silent
+        audio.update(stt_base_url=fake.URL, stt_model="whisper-x", stt_api_key="good")
+
+        def back():
+            self.c.stop_voice()
+            main.AudioListener = real
+            audio.clear()
+            audio.update(saved)
+
+        self.addCleanup(back)
+        self.key("voice")
+        self.assertTrue(self.c.voice_on)
+
+    def test_voice_control(self):
+        self.ask("раз")
+        self.voice()
+        self.assertIn("Компьютер, сними экран", self.o.live.full_text())
+        self.assertEqual(self.c.voice._cfg["language"], "ru")
+        heard = len(self.c.session["transcript"])
+        self.say("Просто говорю с коллегой")
+        self.assertEqual((len(self.c.turns), len(self.c.phrases)), (1, 0))
+        self.say("Компьютер, что такое индекс?")
+        self.ready()
+        self.assertEqual([t.question for t in self.c.turns], ["раз", "Что такое индекс?"])
+        self.assertEqual(len(self.c.session["transcript"]), heard)  # чужое не записано
+        self.assertEqual(self.o.live.full_text(), "")
+        self.say("Компьютер, предыдущий ответ")
+        self.assertEqual(self.c.position, 0)
+        self.say("Компьютер")
+        self.say("включи суфлёр")  # после одного обращения имя повторять не нужно
+        self.assertTrue(self.o.prompting and self.o.prompter.mic.isVisible())
+        script = self.o.prompter.script
+        self.say("Компьютер, скорость 200")
+        self.say("Компьютер, медленнее")
+        self.assertEqual(script.speed, 170)
+        self.say("Компьютер, пауза")
+        self.say("Компьютер, стоп")  # повтор не снимает паузу
+        self.assertTrue(script.paused)
+        self.say("Компьютер, продолжай")
+        self.assertFalse(script.paused)
+        self.say("Компьютер, маленькое окно")
+        self.assertFalse(self.o.prompting or self.c.config["ui"]["expanded"])
+        self.say("Компьютер, большое окно")
+        self.assertTrue(self.c.config["ui"]["expanded"])
+        self.say("Компьютер, скрой окно")
+        self.assertFalse(self.o.isVisible())
+        self.say("Компьютер, покажи окно")
+        self.assertTrue(self.o.isVisible())
+        brevity = self.c.config["brevity"]
+        self.say("Компьютер, отвечай подробно")
+        self.assertEqual(self.c.config["brevity"], "long")
+        self.c.select_brevity(brevity)
+        self.say("Компьютер, выключи голос")
+        self.assertEqual((self.c.voice, self.c.voice_on), (None, False))
+
+    def test_every_voice_command_is_wired(self):
+        self.voice()
+        skip = {"end", "voice_off", "wipe", "screenshot", "add_screenshot", "listen_on"}
+        for action in main.voice.COMMANDS:
+            if action not in skip:
+                self.c._command(main.voice.Heard(action))
+        self.c._command(main.voice.Heard("masked_off"))
+        self.c._resize(True)
+        self.o.show()
+        self.assertFalse(self.o.prompting)
+
+    def test_voice_shares_the_microphone(self):
+        self.voice()
+        self.c.config["audio"]["source"] = "both"
+        own = self.c.voice
+        self.c.start_listening()  # звук уже слушает микрофон: второй не нужен
+        self.assertIsNone(self.c.voice)
+        self.c.listener.phrase.emit("mic", "Компьютер, что такое стек?")
+        self.ready()
+        self.assertEqual(self.c.turns[-1].question, "Что такое стек?")
+        self.assertEqual(len(self.c.phrases), 0)
+        self.c.listener.phrase.emit("mic", "Обычные слова")
+        self.assertEqual(len(self.c.phrases), 1)
+        self.c.stop_listening()
+        self.assertTrue(self.c.voice and self.c.voice is not own)
+
+    def test_voice_needs_a_speech_model(self):
+        self.key("voice")
+        self.assertFalse(self.c.voice_on)
+        self.assertIn("Голос:", self.o.chat.note.text())
+
     def test_routing_settings(self):
         page = self.c.launcher.customize
         provider, model = page.slots["smart"]

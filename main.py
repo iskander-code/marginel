@@ -25,9 +25,9 @@ from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, QProces
 from PyQt6.QtGui import QCursor, QGuiApplication, QIcon, QImage
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from core import updates, winapi
+from core import i18n, updates, voice, winapi
 from core.audio_listener import AudioListener, local_whisper_available
-from core.config import APP_DIR, APP_NAME, DATA_DIR, FROZEN, Config, is_local
+from core.config import APP_DIR, APP_NAME, BREVITY, DATA_DIR, FROZEN, Config, is_local
 from core.history import HistoryStore, export, summary_messages
 from core.hotkeys import HotkeyManager
 from core.i18n import decimal, plural, t
@@ -41,6 +41,8 @@ from ui.overlay import Overlay
 log = logging.getLogger("overlay")
 DIALOG_MESSAGES = 8
 MAX_SHOTS = 3
+CALL_SECONDS = 8.0  # сколько ждать команду после одного обращения
+VOICE_STEPS = 3     # на сколько шагов меняют скорость «быстрее» и «медленнее»
 CLIP_CHARS = 20_000
 SPEAKERS = {"system": "Собеседник", "mic": "Я"}
 
@@ -185,6 +187,9 @@ class Controller(QObject):
         self.phrases: deque[tuple[str, str]] = deque(maxlen=5)
         self.unanswered: deque[str] = deque(maxlen=20)  # услышано после последнего ответа
         self.audio_pending = False
+        self.voice_on = False     # управление голосом включено
+        self.voice: AudioListener | None = None  # свой микрофон, если звук слушает не его
+        self._called = 0.0        # до какого времени фраза идёт без обращения
 
         self.knowledge = KnowledgeBase()
         self._knowledge_number = 0
@@ -224,6 +229,7 @@ class Controller(QObject):
         self.overlay.copy_requested.connect(self._copy)
         self.overlay.turn_reached.connect(self._on_reached)
         self.overlay.smart_toggled.connect(self._on_smart)
+        self.overlay.voice_requested.connect(self.toggle_voice)
         self.overlay.set_brevity(self.config["brevity"])
         self._show_next_model()
 
@@ -312,11 +318,14 @@ class Controller(QObject):
         self.overlay.raise_()
         if fresh and self.config["audio"]["listen_on_start"] and not self._sound_problem():
             self.start_listening()
+        if fresh and self.config["voice"]["with_session"]:
+            self.start_voice()
 
     def end_session(self) -> None:
         if not self.session:
             return
         session, self.session = self.session, None
+        self.stop_voice()
         self.stop_listening()
         self.clear()
         if self.overlay.click_through:
@@ -442,6 +451,7 @@ class Controller(QObject):
             if self.listener:  # новые параметры звука вступают в силу сразу
                 self.stop_listening()
                 self.start_listening()
+            self._sync_voice(restart=True)
 
     def set_prompt(self, text: str) -> None:
         self.config["system_prompt"] = text
@@ -572,6 +582,7 @@ class Controller(QObject):
             "add_screenshot": self.add_screenshot,
             "ask_clipboard": self.ask_clipboard,
             "listen": self.toggle_listening,
+            "voice": self.toggle_voice,
             "opacity_up": lambda: self.set_opacity(self.config["ui"]["opacity"] + 5),
             "opacity_down": lambda: self.set_opacity(self.config["ui"]["opacity"] - 5),
         }
@@ -1009,6 +1020,7 @@ class Controller(QObject):
         listener.failed.connect(self._on_audio_failed)
         listener.finished.connect(self._on_listener_finished)
         listener.start()
+        self._sync_voice()
 
     def stop_listening(self) -> None:
         if self.listener:
@@ -1018,6 +1030,7 @@ class Controller(QObject):
         self.audio_pending = False
         self.overlay.set_listening(False)
         self.overlay.set_live("")
+        self._sync_voice()
 
     def _on_listening(self, active: bool) -> None:
         if self.sender() is self.listener:
@@ -1041,11 +1054,14 @@ class Controller(QObject):
         if listener is self.listener:
             self.listener = None
             self.overlay.set_listening(False)
+            self._sync_voice()
         listener.deleteLater()
 
     def _on_phrase(self, source: str, text: str) -> None:
         if self.sender() is not self.listener or not self.session:
             return
+        if source == "mic" and self.voice_on and self._obey(text):
+            return  # это сказано программе, а не собеседнику
         self.phrases.append((source, text))
         self.unanswered.append(text)
         if self.config["save_history"]:
@@ -1060,6 +1076,161 @@ class Controller(QObject):
         self.audio_pending = self.audio_pending or auto
         self.overlay.set_live(text if self.audio_pending else t("{0}  ·  Enter — ответить", text))
 
+    # --- управление голосом ------------------------------------------------
+
+    def toggle_voice(self) -> None:
+        if self.voice_on:
+            self.stop_voice()
+            self.overlay.notice(t("Управление голосом выключено"), 2500)
+            return
+        if not self.session:
+            self.start_session()
+        if not self.voice_on:  # сессия могла включить голос сама
+            self.start_voice()
+
+    def start_voice(self) -> None:
+        problem = self._sound_problem()
+        if problem:
+            self.overlay.show_error(t("Голос: {0}. Откройте «Настройка» → «Звук».", problem))
+            return
+        self.voice_on = True
+        self._called = 0.0
+        self.overlay.set_voice(True)
+        self._sync_voice()
+        name = voice.call_word(self.config["voice"]["name"])
+        # Подсказка стоит до первой команды: в малом окне статус-бар для неё узок.
+        self.overlay.set_live(t("Скажите: «{0}, {1}»", name, voice.examples()[0]))
+
+    def stop_voice(self) -> None:
+        if self.voice_on:
+            self.overlay.set_live("")
+        self.voice_on = False
+        self.overlay.set_voice(False)
+        self._sync_voice()
+
+    def _sync_voice(self, restart: bool = False) -> None:
+        """Свой микрофон нужен, только если его не слушает сам режим звука."""
+        shared = self.listener is not None and self.listener.uses_mic
+        needed = self.voice_on and not shared
+        if self.voice and (restart or not needed):
+            self.voice.stop()
+            self.old_listeners.add(self.voice)
+            self.voice = None
+        if needed and not self.voice:
+            # Команды говорят на языке интерфейса, а не на языке собеседника.
+            audio = {
+                **self.config["audio"], "source": "mic", "silence_seconds": 0.7,
+                "language": i18n.current(),
+            }
+            self.voice = AudioListener(audio, self.config.stt_key(), self)
+            self.voice.phrase.connect(self._on_voice)
+            self.voice.failed.connect(self._on_voice_failed)
+            self.voice.finished.connect(self._on_voice_finished)
+            self.voice.start()
+
+    def _on_voice(self, _source: str, text: str) -> None:
+        # Сказанное не программе нигде не остаётся: ни в истории, ни в разговоре.
+        if self.sender() is self.voice and self.session:
+            self._obey(text)
+
+    def _on_voice_failed(self, text: str) -> None:
+        if self.sender() is self.voice:
+            self.overlay.notice(text.splitlines()[0], 5000)
+
+    def _on_voice_finished(self) -> None:
+        listener = self.sender()
+        self.old_listeners.discard(listener)
+        if listener is self.voice:  # остановился сам: микрофон недоступен
+            self.voice = None
+            self.voice_on = False
+            self.overlay.set_voice(False)
+        listener.deleteLater()
+
+    def _obey(self, text: str) -> bool:
+        """Выполняет сказанное. False — обращались не к программе."""
+        heard = voice.parse(text, self.config["voice"]["name"], time.monotonic() < self._called)
+        if not heard:
+            return False
+        self._called = 0.0
+        self.overlay.set_live("")
+        if heard.action == "call":
+            self._called = time.monotonic() + CALL_SECONDS
+            self.overlay.notice(t("Слушаю…"), int(CALL_SECONDS * 1000))
+        elif heard.action == "ask":
+            self.ask_text(heard.text)
+        else:
+            self.overlay.notice(t("Команда: {0}", heard.text), 2500)
+            self._command(heard)
+        return True
+
+    def _command(self, heard: voice.Heard) -> None:
+        o = self.overlay
+        action, script = heard.action, o.prompter.script
+
+        def switch(now: bool, wanted: bool, toggle) -> None:
+            if now != wanted:
+                toggle()
+
+        if action in BREVITY:
+            self.select_brevity(action)
+        elif action == "speed":
+            o.prompter.set_speed(heard.number)
+        elif action == "stop":  # в суфлёре это пауза, в окне — остановить ответ
+            if o.prompting:
+                switch(script.paused, True, o.prompter.toggle_pause)
+            elif self.request:
+                self.stop_answer()
+        elif action == "answer":
+            if self.shots or self.phrases:
+                self.answer_heard_now()
+            else:
+                o.notice(t("Пока не на что отвечать"), 2500)
+        elif action in ("smart_on", "smart_off"):
+            if not self.config["routing"]["enabled"]:
+                o.notice(t("Автовыбор модели выключен в настройке"), 3000)
+            elif o.smart != (action == "smart_on"):
+                o.set_smart(not o.smart)
+                self._on_smart()
+        else:
+            {
+                "screenshot": self.ask_screenshot,
+                "add_screenshot": self.add_screenshot,
+                "ask_clipboard": self.ask_clipboard,
+                "listen_on": lambda: switch(bool(self.listener), True, self.toggle_listening),
+                "listen_off": lambda: switch(bool(self.listener), False, self.toggle_listening),
+                "prompter_on": lambda: switch(o.prompting, True, self.toggle_prompter),
+                "prompter_off": lambda: switch(o.prompting, False, self.toggle_prompter),
+                "resume": lambda: switch(script.paused, False, o.prompter.toggle_pause),
+                "faster": lambda: o.prompter.change_speed(VOICE_STEPS),
+                "slower": lambda: o.prompter.change_speed(-VOICE_STEPS),
+                "next": lambda: self.browse(1),
+                "previous": lambda: self.browse(-1),
+                "scroll_down": lambda: o.scroll(1),
+                "scroll_up": lambda: o.scroll(-1),
+                "retry": self.retry,
+                "copy": self.copy_code,
+                "big": lambda: self._resize(True),
+                "small": lambda: self._resize(False),
+                "hide": o.hide,
+                "show": self._show_overlay,
+                "masked_on": lambda: switch(self.config["ui"]["masked"], True, self.toggle_masked),
+                "masked_off": lambda: switch(self.config["ui"]["masked"], False, self.toggle_masked),
+                "clear": self.clear,
+                "wipe": self.wipe,
+                "end": self.end_session,
+                "voice_off": self.toggle_voice,
+            }[action]()
+
+    def _resize(self, big: bool) -> None:
+        if self.overlay.prompting:
+            self.overlay.toggle_prompter()
+        if self.config["ui"]["expanded"] != big:
+            self.overlay.toggle_size()
+
+    def _show_overlay(self) -> None:
+        self.overlay.show()
+        self.overlay.raise_()
+
     # --- завершение --------------------------------------------------------
 
     def shutdown(self) -> None:
@@ -1069,6 +1240,7 @@ class Controller(QObject):
         self.llm.cancel()
         for client in self.summaries:
             client.cancel()
+        self.stop_voice()
         self.stop_listening()
         if self.session:
             self._export(self.session, summary=False)

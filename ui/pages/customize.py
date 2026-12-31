@@ -29,6 +29,7 @@ HOTKEY_TITLES = {
     "ask_clipboard": "Разобрать буфер",
     "focus_input": "Напечатать вопрос",
     "listen": "Слушать звук",
+    "voice": "Управлять голосом",
     "click_through": "Клики сквозь окно",
     "expand": "Размер окна",
     "prompter": "Суфлёр",
@@ -89,6 +90,7 @@ class CustomizePage(Page):
             "window": self._window_card(),
             "prompter": self._prompter_card(),
             "sound": self._sound_card(),
+            "voice": self._voice_card(),
             "session": self._session_card(),
             "hotkeys": self._hotkeys_card(),
         }
@@ -429,6 +431,21 @@ class CustomizePage(Page):
         card.row("", self.auto_answer)
         return card
 
+    def _voice_card(self) -> Card:
+        card = Card(
+            t("Управление голосом"),
+            t("Скажите обращение, затем команду или вопрос. Список команд — в «Помощи». Пока режим "
+            "включён, фразы с микрофона уходят на распознавание, выбранное в разделе «Звук»."),
+        )
+        self.voice_name = self._line(self.config["voice"]["name"])
+        self.voice_name.setPlaceholderText(t("Компьютер"))
+        self.voice_start = self._check(
+            t("Включать вместе с сессией"), self.config["voice"]["with_session"]
+        )
+        card.row(t("Обращение"), self.voice_name)
+        card.row("", self.voice_start)
+        return card
+
     def _updates_card(self) -> Card:
         card = Card(t("Обновления"), t("Установлена версия {0}.", APP_VERSION))
         self.auto_update = self._check(
@@ -532,6 +549,9 @@ class CustomizePage(Page):
             config["auto_update"] = self.auto_update.isChecked()
         config["export_dir"] = self.export_dir.text().strip()
         config["clipboard_watch"] = self.clipboard.isChecked()
+        config["voice"].update(
+            name=self.voice_name.text().strip(), with_session=self.voice_start.isChecked()
+        )
         config["screen"].update(
             monitor=self.monitor.currentData(), max_side=self.detail.currentData()
         )

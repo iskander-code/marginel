@@ -136,6 +136,10 @@ class AudioListener(QThread):
         source = self._cfg["source"]
         self._sources = ("system", "mic") if source == "both" else (source,)
 
+    @property
+    def uses_mic(self) -> bool:
+        return "mic" in self._sources
+
     def stop(self) -> None:
         self._stop.set()
 

@@ -124,6 +124,7 @@ class Overlay(QWidget):
     copy_requested = pyqtSignal(str, str)
     turn_reached = pyqtSignal(int)
     smart_toggled = pyqtSignal()
+    voice_requested = pyqtSignal()
 
     def __init__(self, ui: dict):
         super().__init__(
@@ -170,6 +171,7 @@ class Overlay(QWidget):
         row.setContentsMargins(6, 3, 5, 3)
         row.setSpacing(1)
         self.dot = tool(self.listen_requested.emit)
+        self.mic = tool(self.voice_requested.emit)
         self.pointer = tool(self.click_through_requested.emit)
         self.pointer.setToolTip(t("Клики сквозь окно. Вернуть можно только горячей клавишей"))
         self.model = ElidedLabel()
@@ -182,7 +184,7 @@ class Overlay(QWidget):
         self.glass = tool(self._toggle_glass, t("Прозрачность. Ещё можно Ctrl + колесо мыши"))
         self.gear = tool(self.settings_requested.emit, t("Открыть {0}", APP_NAME))
         self.cross = tool(self.hide, t("Скрыть"))
-        for widget in (self.dot, self.pointer):
+        for widget in (self.dot, self.mic, self.pointer):
             row.addWidget(widget)
         row.addWidget(self.model, 1)
         row.addWidget(self.fresh)
@@ -270,9 +272,11 @@ class Overlay(QWidget):
         root.addWidget(self.bottom)
         self.prompter = Prompter(self.ui["prompter_speed"])
         self.prompter.close_requested.connect(self.toggle_prompter)
+        self.prompter.voice_requested.connect(self.voice_requested)
         self.prompter.hide()
         root.addWidget(self.prompter, 1)
-        self._listening = False
+        self._listening = self._voice = False
+        self.set_voice(False)
 
     def _toggle_smart(self) -> None:
         self.set_smart(not self.smart)
@@ -341,6 +345,8 @@ class Overlay(QWidget):
         self.dot.setIcon(
             theme.icon("dot", c["listening"] if self._listening else c["border-input"])
         )
+        self.mic.setIcon(theme.icon("mic", c["listening"] if self._voice else c["border-input"]))
+        self.prompter.mic.setIcon(theme.icon("mic", c["listening"]))
         self.pointer.setIcon(
             theme.icon("pointer", c["warning"], True)
             if self.click_through
@@ -408,6 +414,13 @@ class Overlay(QWidget):
     def set_listening(self, active: bool) -> None:
         self._listening = active
         self.dot.setToolTip(t("Слушаю системный звук") if active else t("Слушать системный звук"))
+        self._paint_icons()
+
+    def set_voice(self, active: bool) -> None:
+        """Пока микрофон включён, его значок виден в любом размере окна."""
+        self._voice = active
+        self.mic.setToolTip(t("Выключить управление голосом") if active else t("Управлять голосом"))
+        self.prompter.mic.setVisible(active)
         self._paint_icons()
 
     def set_model(self, name: str, role: str = "") -> None:

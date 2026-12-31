@@ -66,6 +66,20 @@ class AudioTest(unittest.TestCase):
         listener.wait(5000)
         self.assertEqual(log.count(("on", True)), 2, log)
 
+    def test_microphone_beside_system_sound(self):
+        """Управление голосом слушает микрофон отдельно от звука компьютера."""
+        first, log = self.listen()
+        second, spoken = self.listen("mic")
+        self.pump(5, lambda: ("on", True) in log and spoken)
+        failed = [text for kind, text in spoken if kind == "failed"]
+        for listener in (second, first):
+            listener.stop()
+            self.assertTrue(listener.wait(5000))
+        self.assertIn(("on", True), log)
+        if failed:
+            self.skipTest(failed[0])
+        self.assertIn(("on", True), spoken)
+
     def test_waits_for_lost_device(self):
         attempts = []
 

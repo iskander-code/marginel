@@ -4,7 +4,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QGridLayout, QLabel
 
-from core import winapi
+from core import voice, winapi
 from core.config import APP_NAME, Config
 from core.i18n import t
 from ui.pages.customize import HOTKEY_TITLES
@@ -29,6 +29,11 @@ class HelpPage(Page):
         self._flow = label("", "muted", True)
         flow.column.addWidget(self._flow)
         self.body.addWidget(flow)
+
+        spoken = Card(t("Голосовые команды"))
+        self._spoken = label("", "muted", True)
+        spoken.column.addWidget(self._spoken)
+        self.body.addWidget(spoken)
 
         through = Card(t("Клики сквозь окно"))
         self._through = label("", "muted", True)
@@ -71,6 +76,12 @@ class HelpPage(Page):
             key.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._keys.addWidget(key, row, column)
             self._keys.addWidget(label(title), row, column + 1)
+        self._spoken.setText(
+            t("Включите режим клавишами {0} и скажите «{1}», а затем команду. Любые другие слова "
+              "станут вопросом. В суфлёре можно назвать скорость числом.\n\n{2}.",
+              pretty(self.config["hotkeys"]["voice"]), voice.call_word(self.config["voice"]["name"]),
+              " · ".join(voice.examples()))
+        )
         key = pretty(self.config["hotkeys"]["click_through"])
         self._through.setText(
             t("{0} включает и выключает режим. Мышь работает с программой под окном, "

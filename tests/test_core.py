@@ -19,6 +19,7 @@ import fake_server as fake
 from PyQt6.QtCore import QCoreApplication
 
 from core import history, i18n, knowledge, llm_client, updates
+from core import voice
 from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
 from core.llm_client import ApiError, LLMClient, fetch_models, short_name
@@ -139,6 +140,32 @@ class ConfigTest(Files):
             ("gpt-5", "gpt-5"), ("spare", "spare"), ("", ""),
         ):
             self.assertEqual(short_name(full), short)
+
+
+class VoiceTest(unittest.TestCase):
+    def test_commands_and_questions(self):
+        for text, action in (
+            ("Компьютер, сними экран.", "screenshot"), ("Эй, компьютер, выключи суфлёр", "prompter_off"),
+            ("Computer, next answer", "next"), ("Компьютер, экранды қара", "screenshot"),
+            ("Компьютера быстрей", "faster"), ("Компьютер, скорость 180", "speed"),
+            ("Компьютер.", "call"), ("Компьютер, следующий вопрос: что такое BFS?", "ask"),
+            ("Компьютер, сотри всё", "wipe"), ("Компьютер, сотри все это", "ask"),
+        ):
+            self.assertEqual(voice.parse(text, "").action, action, text)
+        for text in ("Мой компьютер завис", "Компьютерная игра", "Сними экран", "Дальше", "", "..."):
+            self.assertIsNone(voice.parse(text, ""), text)
+        self.assertEqual(voice.parse("дальше", "", called=True).action, "scroll_down")
+        self.assertEqual(voice.parse("Компьютер, что такое BFS?", "").text, "Что такое BFS?")
+        self.assertEqual(voice.parse("Мой друг, пауза", "мой друг").action, "stop")
+        self.assertIsNone(voice.parse("Компьютер, пауза", "Джарвис"))
+
+    def test_every_phrase_leads_to_its_own_command(self):
+        seen = {}
+        for action, languages in voice.COMMANDS.items():
+            self.assertEqual(set(languages), {"ru", "kk", "en"}, action)
+            for phrase in (p for phrases in languages.values() for p in phrases):
+                self.assertEqual(seen.setdefault(phrase, action), action, phrase)
+                self.assertEqual(voice.parse(f"Компьютер, {phrase}", "").action, action, phrase)
 
 
 class LLMTest(unittest.TestCase):

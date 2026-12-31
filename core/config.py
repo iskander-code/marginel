@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -133,6 +133,10 @@ DEFAULTS: dict = {
         "device": "",  # пусто — основное устройство вывода Windows
         "listen_on_start": True,
     },
+    "voice": {
+        "name": "",  # обращение к программе, пусто — «Компьютер»
+        "with_session": False,  # включать голос вместе с сессией
+    },
     "screen": {
         "monitor": "",  # пусто — тот, на котором курсор
         "max_side": 1920,
@@ -157,6 +161,7 @@ DEFAULTS: dict = {
         "ask_clipboard": "Ctrl+Alt+V",
         "focus_input": "Ctrl+Alt+A",
         "listen": "Ctrl+Shift+L",
+        "voice": "Ctrl+Alt+M",
         "click_through": "Ctrl+Shift+C",
         "expand": "Ctrl+Alt+Enter",
         "prompter": "Ctrl+Shift+T",
