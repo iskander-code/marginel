@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+config.json
+config.json.tmp
+config.broken*.json
+app.log*
+history/
+exports/
+replica/

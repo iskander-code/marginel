@@ -1,0 +1,379 @@
+"""Настройки приложения: загрузка и сохранение config.json."""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+APP_NAME = "Marginel"
+APP_DIR = Path(__file__).resolve().parent.parent
+CONFIG_PATH = APP_DIR / "config.json"
+MAX_FALLBACKS = 2
+
+# Только адреса сервисов. Модели намеренно не прописаны: их выбирает пользователь.
+PRESETS: dict[str, str] = {
+    "Google Gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "OpenRouter": "https://openrouter.ai/api/v1",
+    "Groq": "https://api.groq.com/openai/v1",
+    "Ollama": "http://localhost:11434/v1",
+    "Custom": "",
+}
+
+# Постоянная часть промпта. К ней добавляются указания пользователя, краткость и язык.
+BASE_PROMPT = (
+    "Ты — помощник на экране пользователя. Отвечай на языке вопроса. "
+    "Если прислан скриншот, найди на нём главный вопрос или задачу и реши её. "
+    "Начинай сразу с ответа, без вступлений. Код оформляй блоками Markdown."
+)
+# Сколько модель размышляет до ответа: название и значения reasoning_effort по порядку.
+# Уровни у моделей разные, поэтому неподдерживаемый заменяется следующим; "" — не передавать.
+THINKING: dict[str, tuple[str, tuple[str, ...]]] = {
+    "fast": ("Минимум: быстрее всего", ("minimal", "low", "")),
+    "medium": ("Средне: точнее, но дольше", ("medium", "")),
+    "default": ("Как задано у модели", ("",)),
+}
+BREVITY: dict[str, tuple[str, str]] = {
+    "short": ("Кратко", "Отвечай максимально кратко: только суть, точный ответ или тезисы."),
+    "normal": ("Обычно", "Дай ответ и короткое пояснение к нему."),
+    "long": (
+        "Подробно",
+        "Отвечай подробно: сначала суть, затем объяснение по шагам, пример и важные оговорки.",
+    ),
+}
+# Эти тексты раньше лежали в поле промпта по умолчанию, пользователь их не писал.
+_OLD_PROMPTS = (
+    BASE_PROMPT,
+    "Ты — помощник на экране пользователя. Отвечай на языке вопроса. "
+    "Если прислан скриншот, найди на нём главный вопрос или задачу и реши её. "
+    "Сначала дай ответ, затем короткое пояснение. Код оформляй блоками Markdown.",
+)
+
+# Код для распознавания речи и название для промпта.
+LANGUAGES: dict[str, str] = {
+    "": "Определять автоматически",
+    "ru": "Русский",
+    "en": "English",
+    "uk": "Українська",
+    "kk": "Қазақша",
+    "de": "Deutsch",
+    "es": "Español",
+    "fr": "Français",
+    "it": "Italiano",
+    "pt": "Português",
+    "pl": "Polski",
+    "tr": "Türkçe",
+    "zh": "中文",
+    "ja": "日本語",
+}
+
+DEFAULTS: dict = {
+    "version": 4,
+    "provider": "Google Gemini",
+    # У каждого провайдера свои адрес, ключ и модель, чтобы переключение их не стирало.
+    "providers": {
+        name: {"base_url": url, "api_key": "", "model": ""}
+        for name, url in PRESETS.items()
+    },
+    "fallbacks": [],  # [{"provider": ..., "model": ...}] — по порядку, если основная не ответила
+    "system_prompt": "",
+    "brevity": "short",
+    "thinking": "fast",
+    "files": [],  # пути к материалам сессии
+    "clipboard_watch": True,
+    "save_history": True,
+    "auto_export": True,
+    "auto_summary": True,
+    "export_dir": "",  # пусто — папка exports рядом с приложением
+    "request_timeout": 90,
+    "first_answer_timeout": 25,  # сколько ждать начала ответа, если есть резервная модель
+    "audio": {
+        "source": "system",  # system | mic | both
+        "mode": "cloud",  # cloud | local
+        "stt_base_url": PRESETS["Google Gemini"],
+        "stt_api_key": "",
+        "stt_model": "",
+        "local_model": "base",
+        "language": "",
+        "rms_threshold": 0.008,
+        "silence_seconds": 1.0,
+        "max_phrase_seconds": 18,
+        "context_phrases": 4,
+        "auto_answer": True,
+        "device": "",  # пусто — основное устройство вывода Windows
+        "listen_on_start": True,
+    },
+    "screen": {
+        "monitor": "",  # пусто — тот, на котором курсор
+        "max_side": 1920,
+    },
+    "ui": {
+        "opacity": 90,
+        "font_size": 11,
+        "masked": False,
+        "hide_from_capture": True,
+        "geometry": [],
+    },
+    "hotkeys": {
+        "toggle": "Ctrl+\\",
+        "screenshot": "Ctrl+Shift+S",
+        "add_screenshot": "Ctrl+Alt+S",
+        "ask_clipboard": "Ctrl+Alt+V",
+        "focus_input": "Ctrl+Alt+A",
+        "listen": "Ctrl+Shift+L",
+        "click_through": "Ctrl+Shift+C",
+        "previous": "Ctrl+Alt+Left",
+        "next": "Ctrl+Alt+Right",
+        "scroll_up": "Ctrl+Alt+PageUp",
+        "scroll_down": "Ctrl+Alt+PageDown",
+        "copy_code": "Ctrl+Alt+C",
+        "opacity_up": "Ctrl+Alt+Up",
+        "opacity_down": "Ctrl+Alt+Down",
+        "move_left": "Ctrl+Alt+Shift+Left",
+        "move_right": "Ctrl+Alt+Shift+Right",
+        "move_up": "Ctrl+Alt+Shift+Up",
+        "move_down": "Ctrl+Alt+Shift+Down",
+        "wipe": "Ctrl+Alt+Backspace",
+    },
+}
+# Допустимые значения: config.json могли править вручную.
+_RANGES = {
+    ("request_timeout",): (5, 600),
+    ("first_answer_timeout",): (3, 300),
+    ("ui", "opacity"): (15, 100),
+    ("ui", "font_size"): (8, 24),
+    ("screen", "max_side"): (640, 4096),
+    ("audio", "rms_threshold"): (0.0005, 0.5),
+    ("audio", "silence_seconds"): (0.3, 5),
+    ("audio", "max_phrase_seconds"): (3, 20),
+    ("audio", "context_phrases"): (3, 5),
+}
+
+
+def is_local(url: str) -> bool:
+    """Сервер на этом компьютере: ключ не нужен, системный прокси обходим."""
+    try:
+        return urlsplit(url.strip()).hostname in ("localhost", "127.0.0.1", "::1")
+    except ValueError:  # адрес ещё печатают, например «http://[»
+        return False
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    """Накладывает сохранённые значения на умолчания, отбрасывая неверные типы."""
+    for key, value in extra.items():
+        default = base.get(key)
+        if isinstance(default, dict):
+            if isinstance(value, dict):
+                _merge(default, value)
+        elif isinstance(default, bool):
+            if isinstance(value, bool):
+                base[key] = value
+        elif isinstance(default, (int, float)):
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+            ):
+                base[key] = value
+        elif default is None or isinstance(value, type(default)):
+            base[key] = value
+    return base
+
+
+class Config:
+    def __init__(self, path: Path = CONFIG_PATH):
+        self.path = path
+        self.data = copy.deepcopy(DEFAULTS)
+        self.load_error = ""
+        self._protected = False  # True: файл не прочитан, перезаписывать его нельзя
+        self.load()
+
+    def load(self) -> None:
+        text = self._read()
+        if text is None:
+            return
+        try:
+            raw = json.loads(text)
+            if not isinstance(raw, dict):
+                raise ValueError("ожидался объект JSON")
+        except ValueError as exc:
+            self._set_aside(exc)
+            return
+        _merge(self.data, raw)
+        version = raw.get("version", 1)
+        if not isinstance(version, int):
+            version = 1
+        if version < 4:
+            self._upgrade(raw)
+        self.data["version"] = DEFAULTS["version"]
+        self._repair()
+
+    def _read(self) -> str | None:
+        for attempt in range(4):
+            try:
+                return self.path.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                return None
+            except UnicodeDecodeError as exc:
+                self._set_aside(exc)
+                return None
+            except OSError as exc:  # файл держит антивирус, синхронизация или редактор
+                error = exc
+                time.sleep(0.15 * (attempt + 1))
+        self._protected = True
+        self.load_error = (
+            f"config.json сейчас занят другой программой ({error}). Взяты настройки по умолчанию, "
+            "и сохраняться они не будут, чтобы не стереть ваши ключи. Перезапустите приложение."
+        )
+        return None
+
+    def _set_aside(self, exc: Exception) -> None:
+        """Повреждённый файл не теряем: в нём могут быть ключи."""
+        number, backup = 1, self.path.with_name("config.broken.json")
+        while backup.exists():
+            number += 1
+            backup = self.path.with_name(f"config.broken-{number}.json")
+        try:
+            os.replace(self.path, backup)
+            where = f"старый файл сохранён как {backup.name}"
+        except OSError:
+            self._protected = True
+            where = "новые настройки сохраняться не будут, чтобы не стереть старый файл"
+        self.load_error = f"config.json не прочитан ({exc}). Взяты настройки по умолчанию, {where}."
+
+    def _upgrade(self, raw: dict) -> None:
+        """Переход со старых версий: меняем только то, что пользователь не трогал сам."""
+        if self.data["hotkeys"]["toggle"] == "Ctrl+Shift+Space":
+            self.data["hotkeys"]["toggle"] = DEFAULTS["hotkeys"]["toggle"]
+        if self.data["system_prompt"].strip() in _OLD_PROMPTS:
+            self.data["system_prompt"] = ""
+        self.data["audio"].pop("prompt", None)
+        # Режимов больше нет. Их тексты остаются в файле, а свой промпт переезжает в общее поле.
+        modes = self.data.pop("modes", None)
+        self.data.pop("mode", None)
+        if isinstance(modes, list) and modes:
+            self.data["old_modes"] = modes
+            for mode in modes:
+                if isinstance(mode, dict) and mode.get("name") == "Свой промпт":
+                    own = str(mode.get("prompt") or "").strip()
+                    parts = (self.data["system_prompt"].strip(), own)
+                    self.data["system_prompt"] = "\n\n".join(p for p in parts if p)
+
+    def _repair(self) -> None:
+        data = self.data
+        for item in data["providers"].values():
+            for field in ("base_url", "api_key", "model"):
+                if not isinstance(item.get(field), str):
+                    item[field] = ""
+        if data["provider"] not in data["providers"]:
+            data["provider"] = "Custom"
+        data["fallbacks"] = [
+            {"provider": f["provider"], "model": f["model"]}
+            for f in data["fallbacks"]
+            if isinstance(f, dict)
+            and f.get("provider") in data["providers"]
+            and isinstance(f.get("model"), str)
+        ][:MAX_FALLBACKS]
+        data["files"] = [f for f in data["files"] if isinstance(f, str)]
+        if data["brevity"] not in BREVITY:
+            data["brevity"] = DEFAULTS["brevity"]
+        if data["thinking"] not in THINKING:
+            data["thinking"] = DEFAULTS["thinking"]
+        for path, (low, high) in _RANGES.items():
+            owner = data
+            for key in path[:-1]:
+                owner = owner[key]
+            owner[path[-1]] = max(low, min(high, owner[path[-1]]))
+        for name, allowed in (("mode", ("cloud", "local")), ("source", ("system", "mic", "both"))):
+            if data["audio"][name] not in allowed:
+                data["audio"][name] = DEFAULTS["audio"][name]
+        box = data["ui"]["geometry"]
+        if not all(type(v) is int and abs(v) < 100_000 for v in box):
+            data["ui"]["geometry"] = []
+
+    def save(self) -> str:
+        """Атомарно сохраняет настройки. Возвращает текст ошибки или пустую строку."""
+        if self._protected:
+            return self.load_error
+        tmp = self.path.with_name("config.json.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as out:
+                json.dump(self.data, out, ensure_ascii=False, indent=2)
+                out.flush()
+                os.fsync(out.fileno())  # иначе после сбоя питания файл может остаться пустым
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, self.path)
+                    return ""
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.05)
+        except OSError as exc:
+            return f"Не удалось сохранить config.json: {exc}"
+        return ""
+
+    def __getitem__(self, key: str):
+        return self.data[key]
+
+    def __setitem__(self, key: str, value) -> None:
+        self.data[key] = value
+
+    @property
+    def llm(self) -> dict:
+        """Адрес, ключ и модель выбранного провайдера."""
+        return self.data["providers"][self.data["provider"]]
+
+    def routes(self) -> list[dict]:
+        """Основная модель и резервные по порядку. Неполные резервы пропускаются."""
+        result = [dict(self.llm)]
+        for spare in self.data["fallbacks"]:
+            item = self.data["providers"][spare["provider"]]
+            route = {**item, "model": spare["model"].strip()}
+            ready = route["model"] and (route["api_key"] or is_local(route["base_url"]))
+            if ready and route not in result:
+                result.append(route)
+        efforts = THINKING[self.data["thinking"]][1]
+        return [{**route, "efforts": efforts} for route in result]
+
+    def llm_problem(self) -> str:
+        """Чего не хватает, чтобы задать вопрос. Пусто, если всё готово."""
+        if len(self.routes()) > 1:
+            return ""  # ответит резервная модель
+        name = self.data["provider"]
+        if not self.llm["base_url"].strip():
+            return f"{name}: не указан Base URL"
+        if not self.llm["api_key"] and not is_local(self.llm["base_url"]):
+            return f"{name}: ключ не добавлен"
+        if not self.llm["model"].strip():
+            return f"{name}: не выбрана модель"
+        return ""
+
+    def full_prompt(self) -> str:
+        code = self.data["audio"]["language"].strip()
+        language = f"Отвечай на языке: {LANGUAGES.get(code, code)}." if code else ""
+        parts = (
+            BASE_PROMPT,
+            self.data["system_prompt"].strip(),
+            BREVITY[self.data["brevity"]][1],
+            language,
+        )
+        return "\n\n".join(p for p in parts if p)
+
+    def stt_key(self) -> str:
+        """Ключ распознавания; если пуст, берётся ключ провайдера с тем же адресом."""
+        audio = self.data["audio"]
+        if audio["stt_api_key"]:
+            return audio["stt_api_key"]
+        url = audio["stt_base_url"].rstrip("/")
+        for item in self.data["providers"].values():
+            if url and item["base_url"].rstrip("/") == url:
+                return item["api_key"]
+        return ""
+
+    def export_dir(self) -> Path:
+        folder = self.data["export_dir"].strip()
+        return Path(folder) if folder else self.path.parent / "exports"

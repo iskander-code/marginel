@@ -1,0 +1,280 @@
+"""Оформление: цвета, шрифты, стили и значки. Все цвета заданы только здесь."""
+from __future__ import annotations
+
+from pygments.styles.nord import NordStyle
+from pygments.token import Comment
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
+
+COLOR = {
+    "bg": "#111318",          # матовый графит
+    "sidebar": "#0e1014",
+    "surface": "#181b21",     # карточки и поля
+    "surface-hover": "#1e222a",
+    "border": "#232730",
+    "border-strong": "#343a47",
+    "border-input": "#6d7382",
+    "text": "#e7e9ef",
+    "text-muted": "#a1a7b5",
+    "accent": "#94a0ea",      # холодный индиго
+    "accent-hover": "#a7b1f0",
+    "accent-soft": "#1d2133",  # фон выбранной карточки
+    "selection": "#3a4270",
+    "listening": "#86bd9b",
+    "warning": "#d6b684",
+    "danger": "#e6a39d",
+    "masked-text": "#8c8e94",
+}
+SANS = ["Segoe UI Variable Text", "Segoe UI"]
+MONO = "Cascadia Mono, Consolas, monospace"
+FONTS = "'Segoe UI Variable Text', 'Segoe UI'"
+
+
+class CodeStyle(NordStyle):
+    """Спокойная подсветка; комментарии светлее исходных, чтобы их можно было прочесть."""
+
+    styles = {**NordStyle.styles, Comment: "#98a1b3", Comment.Single: "#98a1b3"}
+
+
+def overlay_qss(masked: bool, size: int) -> str:
+    c = COLOR
+    text = c["masked-text"] if masked else c["text"]
+    muted = c["masked-text"] if masked else c["text-muted"]
+    field = "transparent" if masked else "rgba(255, 255, 255, 12)"
+    line = "transparent" if masked else "rgba(255, 255, 255, 26)"
+    return f"""
+    * {{ font-family: {FONTS}; }}
+    QLabel {{ color: {muted}; font-size: 12px; background: transparent; }}
+    #contextText {{ color: {muted}; font-size: 13px; }}
+    #rule {{ background: {line}; }}
+    QToolButton {{ background: transparent; border: none; border-radius: 5px; padding: 3px; }}
+    QToolButton:hover {{ background: rgba(255, 255, 255, 22); }}
+    #model {{ color: {muted}; font-size: 12px; padding: 2px 5px; }}
+    QTextBrowser {{ background: transparent; border: none; color: {text};
+                    font-size: {size}pt;
+                    selection-background-color: {c["selection"]}; }}
+    QPushButton {{ color: {muted}; background: transparent; border: 1px solid transparent;
+                   border-radius: 6px; padding: 3px 8px; font-size: 12px; }}
+    QPushButton:hover {{ color: {text}; background: rgba(255, 255, 255, 14); }}
+    QPushButton:checked {{ color: {muted if masked else c["accent"]}; background: {field};
+                           border-color: {line}; }}
+    QLineEdit {{ background: {field}; border: 1px solid {line}; border-radius: 8px;
+                 color: {text}; padding: 6px 10px; font-size: 13px;
+                 selection-background-color: {c["selection"]}; }}
+    QLineEdit:focus {{ border-color: {line if masked else c["accent"]}; }}
+    QSlider {{ min-height: 20px; background: transparent; }}
+    QSlider::groove:horizontal {{ height: 4px; border-radius: 2px;
+                                  background: rgba(163, 168, 181, 90); }}
+    QSlider::sub-page:horizontal {{ background: {muted if masked else c["accent"]};
+                                    border-radius: 2px; }}
+    QSlider::handle:horizontal {{ background: {text}; width: 14px; margin: -5px 0;
+                                  border-radius: 7px; }}
+    QScrollBar:vertical {{ background: transparent; width: 5px; margin: 0; }}
+    QScrollBar::handle:vertical {{ background: rgba(163, 168, 181, 80); border-radius: 2px;
+                                   min-height: 24px; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+    QToolTip {{ background: {c["surface"]}; color: {c["text"]}; border: 1px solid {c["border"]};
+                padding: 3px 6px; }}
+    """
+
+
+def answer_css(size: int, masked: bool) -> str:
+    """Типографика ответа: воздух между строками и заметные ключевые слова."""
+    c = COLOR
+    text = c["masked-text"] if masked else c["text"]
+    strong = text if masked else "#ffffff"
+    code = text if masked else c["accent"]
+    return f"""
+    p {{ line-height: 112%; margin-top: 0; margin-bottom: 7px; }}
+    li {{ line-height: 112%; margin-top: 0; margin-bottom: 3px; }}
+    ul, ol {{ margin-top: 0; margin-bottom: 7px; }}
+    h1, h2, h3, h4 {{ font-size: {size + 1}pt; font-weight: 600; color: {strong};
+                      margin-top: 8px; margin-bottom: 4px; }}
+    strong {{ font-weight: 600; color: {strong}; }}
+    code {{ font-family: {MONO}; color: {code}; }}
+    a {{ color: {code}; }}
+    td, th {{ padding: 3px 8px; }}
+    """
+
+
+def launcher_qss() -> str:
+    c = COLOR
+    return f"""
+    * {{ font-family: {FONTS}; font-size: 13px; color: {c["text"]}; }}
+    QScrollArea, #page, #pageBody {{ background: transparent; border: none; }}
+    QLabel {{ background: transparent; }}
+    #h1 {{ font-size: 24px; font-weight: 600; }}
+    #h2 {{ font-size: 15px; font-weight: 600; }}
+    #muted {{ color: {c["text-muted"]}; }}
+    #failed {{ color: {c["danger"]}; }}
+    QToolButton {{ border: none; border-radius: 6px; padding: 4px; background: transparent; }}
+    QToolButton:hover {{ background: {c["surface-hover"]}; }}
+    QToolButton:focus {{ border: 1px solid {c["accent"]}; }}
+    #brand {{ color: {c["text-muted"]}; font-size: 12px; font-weight: 600; }}
+    #card {{ background: {c["surface"]}; border: 1px solid {c["border"]};
+             border-radius: 12px; }}
+    #notice {{ background: {c["surface"]}; border: 1px solid {c["warning"]};
+               border-radius: 10px; padding: 9px 12px; }}
+    #key {{ background: {c["bg"]}; border: 1px solid {c["border-strong"]};
+            border-radius: 6px; padding: 3px 8px; font-size: 12px; }}
+    #preview {{ background: {c["bg"]}; border: 1px solid {c["border"]}; border-radius: 10px;
+                color: {c["text-muted"]}; }}
+    QLineEdit, QComboBox, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{
+        background: {c["bg"]}; border: 1px solid {c["border-strong"]}; border-radius: 8px;
+        padding: 6px 10px; selection-background-color: {c["selection"]}; }}
+    QLineEdit:hover, QComboBox:hover, QPlainTextEdit:hover, QSpinBox:hover,
+    QDoubleSpinBox:hover {{ border-color: {c["border-input"]}; }}
+    QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QSpinBox:focus,
+    QDoubleSpinBox:focus {{ border-color: {c["accent"]}; }}
+    QLineEdit:disabled, QComboBox:disabled {{ color: {c["border-input"]};
+                                              border-color: {c["border"]}; }}
+    QComboBox::drop-down {{ border: none; width: 24px; }}
+    QComboBox::down-arrow {{ image: none; }}
+    QComboBox QLineEdit {{ border: none; padding: 0; background: transparent; }}
+    QComboBox QAbstractItemView {{ background: {c["surface"]}; outline: none;
+        border: 1px solid {c["border-strong"]};
+        selection-background-color: {c["selection"]}; selection-color: {c["text"]}; }}
+    QListWidget {{ background: transparent; border: none; outline: none; }}
+    QListWidget::item {{ background: {c["surface"]}; border: 1px solid {c["border"]};
+                         border-radius: 10px; padding: 10px 12px; margin-bottom: 6px; }}
+    QListWidget::item:hover {{ background: {c["surface-hover"]}; }}
+    QListWidget::item:selected {{ background: {c["accent-soft"]}; color: {c["text"]};
+                                  border-color: {c["accent"]}; }}
+    QTextBrowser {{ background: transparent; border: none;
+                    selection-background-color: {c["selection"]}; }}
+    QCheckBox {{ spacing: 9px; background: transparent; }}
+    QCheckBox::indicator {{ width: 15px; height: 15px; border-radius: 5px;
+                            border: 1px solid {c["border-input"]}; background: {c["bg"]}; }}
+    QCheckBox::indicator:hover {{ border-color: {c["accent"]}; }}
+    QCheckBox::indicator:checked {{ background: {c["accent"]}; border-color: {c["accent"]}; }}
+    QSlider {{ min-height: 22px; background: transparent; }}
+    QSlider::groove:horizontal {{ height: 4px; border-radius: 2px;
+                                  background: {c["border-strong"]}; }}
+    QSlider::sub-page:horizontal {{ background: {c["accent"]}; border-radius: 2px; }}
+    QSlider::handle:horizontal {{ background: {c["text"]}; width: 14px; margin: -5px 0;
+                                  border-radius: 7px; }}
+    QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
+    QScrollBar::handle:vertical {{ background: {c["border-strong"]}; border-radius: 4px;
+                                   min-height: 32px; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+    QToolTip {{ background: {c["surface"]}; border: 1px solid {c["border-strong"]};
+                padding: 3px 6px; }}
+    """
+
+
+def palette() -> QPalette:
+    """Тёмная палитра для частей, которые рисует сам Qt: галочки, стрелки, подсказки."""
+    c, result, role = COLOR, QPalette(), QPalette.ColorRole
+    for name, color in (
+        (role.Window, "bg"), (role.Base, "surface"), (role.AlternateBase, "bg"),
+        (role.Button, "surface"), (role.WindowText, "text"), (role.Text, "text"),
+        (role.ButtonText, "text"), (role.PlaceholderText, "text-muted"),
+        (role.ToolTipBase, "surface"), (role.ToolTipText, "text"),
+        (role.Highlight, "accent"), (role.HighlightedText, "bg"),
+    ):
+        result.setColor(name, QColor(c[color]))
+    return result
+
+
+def menu_qss() -> str:
+    c = COLOR
+    return f"""
+    QMenu {{ background: {c["bg"]}; color: {c["text"]}; border: 1px solid {c["border"]};
+             padding: 4px; }}
+    QMenu::item {{ padding: 5px 22px; border-radius: 4px; }}
+    QMenu::item:selected {{ background: {c["surface"]}; }}
+    QMenu::separator {{ height: 1px; background: {c["border"]}; margin: 4px 6px; }}
+    """
+
+
+def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False) -> None:
+    """Собственные линейные значки на сетке 16×16 от точки (0, 0)."""
+    tint = QColor(color)
+    pen = QPen(tint, 1.35)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    def lines(*points: tuple[float, float]) -> None:
+        p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+
+    def circle(x: float, y: float, r: float) -> None:
+        p.drawEllipse(QPointF(x, y), r, r)
+
+    if name == "close":
+        lines((4.5, 4.5), (11.5, 11.5))
+        lines((11.5, 4.5), (4.5, 11.5))
+    elif name == "settings":  # два ползунка
+        lines((2.5, 5.5), (13.5, 5.5))
+        lines((2.5, 10.5), (13.5, 10.5))
+        p.setBrush(tint)
+        circle(10.5, 5.5, 1.7)
+        circle(5.5, 10.5, 1.7)
+    elif name == "pointer":
+        if filled:
+            p.setBrush(tint)
+        p.drawPolygon(QPolygonF([QPointF(4, 2.8), QPointF(12.4, 7.6), QPointF(8.6, 8.8),
+                                 QPointF(6.8, 12.6)]))
+    elif name == "clear":
+        lines((4.3, 5), (5, 13), (11, 13), (11.7, 5))
+        lines((3, 5), (13, 5))
+        lines((6.5, 3), (9.5, 3))
+    elif name == "dot":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(tint)
+        circle(8, 8, 3.5)
+    elif name == "opacity":  # круг, залитый наполовину
+        circle(8, 8, 5.2)
+        half = QPainterPath(QPointF(8, 2.8))
+        half.arcTo(2.8, 2.8, 10.4, 10.4, 90, -180)
+        half.closeSubpath()
+        p.fillPath(half, tint)
+    elif name == "more":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(tint)
+        for x in (4, 8, 12):
+            circle(x, 8, 1.2)
+    elif name == "down":
+        lines((5, 6.8), (8, 9.8), (11, 6.8))
+    elif name == "home":
+        lines((2.5, 7.5), (8, 2.8), (13.5, 7.5))
+        lines((4, 6.6), (4, 13), (12, 13), (12, 6.6))
+    elif name == "history":
+        circle(8, 8, 5.5)
+        lines((8, 5), (8, 8.2), (10.3, 9.6))
+    elif name == "help":
+        circle(8, 8, 5.7)
+        path = QPainterPath(QPointF(6.2, 6.6))
+        path.cubicTo(6.2, 4.3, 9.9, 4.4, 9.8, 6.6)
+        path.cubicTo(9.7, 7.9, 8, 7.8, 8, 9.2)
+        p.drawPath(path)
+        p.drawPoint(QPointF(8, 11.2))
+    elif name == "exit":
+        lines((7, 3), (3.5, 3), (3.5, 13), (7, 13))
+        lines((6.8, 8), (13, 8))
+        lines((10.6, 5.5), (13, 8), (10.6, 10.5))
+    elif name == "file":
+        lines((9.5, 2.5), (4, 2.5), (4, 13.5), (12, 13.5), (12, 5), (9.5, 2.5))
+        lines((6.3, 8), (9.7, 8))
+        lines((6.3, 10.6), (9.7, 10.6))
+
+
+def icon(name: str, color: str, filled: bool = False) -> QIcon:
+    scale = 4  # рисуем крупно, чтобы было чётко на любом масштабе экрана
+    pixmap = QPixmap(16 * scale, 16 * scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(scale, scale)
+    draw_icon(p, name, color, filled)
+    p.end()
+    return QIcon(pixmap)
+
+
+def mix(first: str | QColor, second: str | QColor, amount: float) -> QColor:
+    """Промежуточный цвет для плавного наведения."""
+    a, b = QColor(first), QColor(second)
+    return QColor(*(round(x + (y - x) * amount) for x, y in zip(a.getRgb(), b.getRgb())))

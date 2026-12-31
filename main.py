@@ -1,0 +1,980 @@
+"""Точка входа, трей, сессии и связь модулей."""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import logging.handlers
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QCursor, QGuiApplication, QIcon, QImage
+from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+
+from core import winapi
+from core.audio_listener import AudioListener, local_whisper_available
+from core.config import APP_DIR, APP_NAME, Config, is_local
+from core.history import HistoryStore, export, summary_messages
+from core.hotkeys import HotkeyManager
+from core.knowledge import KnowledgeBase
+from core.knowledge import load as load_document
+from core.llm_client import LLMClient, describe_error, fetch_models
+from ui import theme
+from ui.launcher import Launcher
+from ui.overlay import Overlay
+
+log = logging.getLogger("overlay")
+DIALOG_MESSAGES = 8
+MAX_SHOTS = 3
+CLIP_CHARS = 20_000
+SPEAKERS = {"system": "Собеседник", "mic": "Я"}
+
+
+class CaptureGuard(QObject):
+    """Скрывает от захвата каждое окно приложения, включая меню, списки и подсказки."""
+
+    failed = pyqtSignal()
+
+    def __init__(self, enabled: bool):
+        super().__init__()
+        self.enabled = enabled
+
+    def protect(self, widget: QWidget) -> None:
+        hwnd = int(widget.winId())
+        winapi.disable_animation(hwnd)
+        if not winapi.set_capture_hidden(hwnd, self.enabled) and self.enabled:
+            self.failed.emit()
+
+    def eventFilter(self, obj, event) -> bool:
+        # Show приходит до появления окна на экране, поэтому оно не мелькает в записи.
+        if (
+            event.type() in (QEvent.Type.Show, QEvent.Type.WinIdChange)
+            and isinstance(obj, QWidget)
+            and obj.isWindow()
+            and (event.type() == QEvent.Type.Show or obj.isVisible())
+        ):
+            self.protect(obj)
+        return False
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        for widget in QApplication.topLevelWidgets():
+            if widget.isVisible():
+                self.protect(widget)
+
+
+def app_icon() -> QIcon:
+    return QIcon(str(APP_DIR / "assets" / "icon.svg"))
+
+
+def grab_screen(monitor: str) -> QImage:
+    """Снимок выбранного монитора или того, на котором курсор."""
+    screens = {s.name(): s for s in QGuiApplication.screens()}
+    screen = (
+        screens.get(monitor)
+        or QGuiApplication.screenAt(QCursor.pos())
+        or QGuiApplication.primaryScreen()
+    )
+    return screen.grabWindow(0).toImage()
+
+
+def encode_image(image: QImage, max_side: int) -> str:
+    """Уменьшает и сжимает снимок в data URL. Выполняется в фоне: это десятки миллисекунд."""
+    if image.isNull():
+        raise RuntimeError("Windows не дала сделать снимок экрана")
+    if max(image.width(), image.height()) > max_side:
+        image = image.scaled(
+            max_side, max_side,
+            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+        )
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "JPEG", 88)
+    return "data:image/jpeg;base64," + base64.b64encode(bytes(buffer.data())).decode()
+
+
+def is_secret(mime) -> bool:
+    """Менеджеры паролей помечают такие копии, чтобы их никто не запоминал."""
+    for name in mime.formats():
+        if "ExcludeClipboardContentFromMonitorProcessing" in name or "Clipboard Viewer Ignore" in name:
+            return True
+        if "CanIncludeInClipboardHistory" in name and not any(bytes(mime.data(name))):
+            return True
+    return False
+
+
+@dataclass
+class Turn:
+    """Один вопрос и ответ на него."""
+
+    kind: str
+    shown: str     # что показать в оверлее
+    question: str  # что записать в историю
+    content: list  # текст и снимки в формате API
+    answer: str = ""
+    error: str = ""
+    model: str = ""
+    sent: float = field(default_factory=time.monotonic)
+    wait: float = 0  # секунд до первых слов ответа
+
+
+def plural(count: int, one: str, few: str, many: str) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} {one}"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return f"{count} {few}"
+    return f"{count} {many}"
+
+
+def text_part(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+class Controller(QObject):
+    crashed = pyqtSignal(str)
+    connection_checked = pyqtSignal(object, list, str)
+    shot_ready = pyqtSignal(object, str, str, bool)  # сессия, снимок, ошибка, отправить сразу
+    knowledge_ready = pyqtSignal(int, object)
+
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self.app = app
+        self.config = Config()
+        self.store = HistoryStore()
+        self.guard = CaptureGuard(self.config["ui"]["hide_from_capture"])
+        self.guard.failed.connect(self._capture_warning)
+        app.installEventFilter(self.guard)
+
+        self.session: dict | None = None
+        self.llm = LLMClient(self)
+        self.llm.chunk.connect(self._on_chunk)
+        self.llm.rerouted.connect(self._on_rerouted)
+        self.llm.finished.connect(self._on_finished)
+        self.llm.failed.connect(self._on_failed)
+        self.request = 0          # номер текущего запроса, 0 — свободны
+        self.turns: list[Turn] = []
+        self.position = -1        # какой ответ на экране
+        self.dialog: list[dict] = []  # реплики для модели, вместе со снимками
+        self.shots: list[str] = []    # снимки, которые ждут вопроса
+        self.clip = ""            # последний скопированный текст, никуда не отправлен
+        self.copied = 0           # какой блок кода копировать следующим
+        self.summaries: set[LLMClient] = set()
+
+        self.listener: AudioListener | None = None
+        self.old_listeners: set[AudioListener] = set()
+        self.phrases: deque[tuple[str, str]] = deque(maxlen=5)
+        self.unanswered: deque[str] = deque(maxlen=20)  # услышано после последнего ответа
+        self.audio_pending = False
+
+        self.knowledge = KnowledgeBase()
+        self._knowledge_number = 0
+        self.knowledge_ready.connect(self._on_knowledge)
+        self.shot_ready.connect(self._on_shot)
+
+        self._build_overlay()
+        self._build_launcher()
+        self._build_tray()
+        self.hotkeys: HotkeyManager | None = None
+        self._sound_used = self._sound_settings()
+        self._checked: tuple | None = None   # настройки, для которых связь проверена
+        self.connection_checked.connect(self._on_connection)
+        self.crashed.connect(self.report)
+        self.clipboard = app.clipboard()
+        self.clipboard.dataChanged.connect(self._on_clipboard)
+        app.aboutToQuit.connect(self.shutdown)
+
+    def _build_overlay(self) -> None:
+        self.overlay = Overlay(self.config["ui"])
+        self.overlay.asked.connect(self.ask_text)
+        self.overlay.clear_requested.connect(self.clear)
+        self.overlay.settings_requested.connect(self.open_launcher)
+        self.overlay.listen_requested.connect(self.toggle_listening)
+        self.overlay.click_through_requested.connect(self.toggle_click_through)
+        self.overlay.answer_heard_requested.connect(self.answer_heard_now)
+        self.overlay.brevity_selected.connect(self.select_brevity)
+        self.overlay.set_brevity(self.config["brevity"])
+        self.overlay.set_model(self.config.llm["model"])
+
+    def _build_launcher(self) -> None:
+        self.launcher = Launcher(self.config, self.store)
+        self.launcher.quit_requested.connect(self.app.quit)
+        self.launcher.home_shown.connect(self.refresh_status)
+        home = self.launcher.home
+        home.start_requested.connect(self.start_session)
+        home.end_requested.connect(self.end_session)
+        home.prompt_changed.connect(self.set_prompt)
+        home.brevity_selected.connect(self.select_brevity)
+        home.language_selected.connect(self.select_language)
+        home.files_changed.connect(self.set_files)
+        customize = self.launcher.customize
+        customize.changed.connect(self.apply_settings)
+        customize.opacity_changed.connect(self.set_opacity)
+        self.overlay.opacity_requested.connect(self.set_opacity)
+        self.set_opacity(self.config["ui"]["opacity"])
+        customize.recording.connect(self._on_recording)
+
+    def _build_tray(self) -> None:
+        self.menu = QMenu()
+        self.menu.setStyleSheet(theme.menu_qss())
+        self.menu.addAction(f"Открыть {APP_NAME}", self.open_launcher)
+        self.menu.addAction("Показать / Скрыть", self.toggle_visible)
+        self.menu.addSeparator()
+        # Эти пункты относятся к оверлею и нужны только во время сессии.
+        self.session_actions = [
+            self.menu.addAction("Клики сквозь окно", self.toggle_click_through),
+            self.menu.addAction("Маскировка", self.toggle_masked),
+            self.menu.addAction("Завершить сессию", self.end_session),
+        ]
+        self.menu.addSeparator()
+        self.menu.addAction("Выход", self.app.quit)
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip(APP_NAME)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._tray_clicked)
+        self.tray.show()
+        self._sync_session()
+
+    def start(self) -> None:
+        self._start_hotkeys()
+        self.load_knowledge()
+        self.launcher.present()
+        if self.config.load_error:
+            self.report(self.config.load_error)
+
+    def report(self, text: str) -> None:
+        """Показывает сообщение там, где сейчас работает пользователь."""
+        if self.session and self.overlay.isVisible():
+            self.overlay.show_error(text)
+        else:
+            self.launcher.show_notice(text)
+
+    def _tray_clicked(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.toggle_visible()
+
+    def _capture_warning(self) -> None:
+        self.report(
+            "Windows не скрыла окно от записи экрана: его могут видеть другие. "
+            "Нужна Windows 10 версии 2004 или новее."
+        )
+
+    # --- сессия ------------------------------------------------------------
+
+    def start_session(self) -> None:
+        """Начинает сессию или возвращается к той, что уже идёт."""
+        self.launcher.home.flush()
+        fresh = self.session is None
+        if fresh:
+            self.session = self.store.new_session(self.config.llm["model"])
+            self.clear()
+            self.overlay.set_model(self.config.llm["model"])
+            self._sync_session()
+        self.launcher.hide()
+        self.overlay.show()
+        self.overlay.raise_()
+        if fresh and self.config["audio"]["listen_on_start"] and not self._sound_problem():
+            self.start_listening()
+
+    def end_session(self) -> None:
+        if not self.session:
+            return
+        session, self.session = self.session, None
+        self.stop_listening()
+        self.clear()
+        if self.overlay.click_through:
+            self.overlay.set_click_through(False)
+        self.overlay.hide()
+        self._sync_session()
+        self.launcher.open("home")
+        self.launcher.present()
+        self._export(session)
+
+    def _export(self, session: dict, summary: bool = True) -> None:
+        """Пишет запись сессии в .md сразу, а итог дописывает, когда он готов."""
+        if not self.config["save_history"] or not (session["items"] or session["transcript"]):
+            return
+        error = self.store.save(session)  # здесь же сохраняется расшифровка без ответов
+        path = None
+        if self.config["auto_export"] and not error:
+            try:
+                path = export(session, self.config.export_dir())
+            except OSError as exc:
+                error = f"Не удалось сохранить файл сессии: {exc}"
+        if error:
+            self.launcher.show_notice(error)
+            return
+        enough = len(session["items"]) + len(session["transcript"]) > 1
+        if not (summary and self.config["auto_summary"] and enough) or self.config.llm_problem():
+            if path:
+                self.launcher.show_notice(f"Запись сессии: {path}")
+            return
+        saved = f"Запись сессии: {path}. " if path else ""
+        self.launcher.show_notice(f"{saved}Готовлю итог…")
+        client, parts = LLMClient(self), []
+
+        def done(note: str) -> None:
+            self.summaries.discard(client)
+            client.deleteLater()
+            if not self.session:
+                self.launcher.show_notice(note)
+
+        def finished(_rid: int) -> None:
+            session["summary"] = "".join(parts).strip()
+            problem = ""
+            if (self.store.folder / f"{session['id']}.json").exists():  # могли удалить вручную
+                problem = self.store.save(session)
+            try:
+                if path:
+                    export(session, path.parent)
+            except OSError as exc:
+                problem = f"Не удалось дописать итог: {exc}"
+            done(problem or f"{saved}Итог добавлен.")
+
+        client.chunk.connect(lambda _rid, text: parts.append(text))
+        client.rerouted.connect(lambda *_: parts.clear())
+        client.finished.connect(finished)
+        client.failed.connect(
+            lambda _rid, text: done(f"{saved}Итог не получен: {text.splitlines()[0]}")
+        )
+        self.summaries.add(client)
+        client.ask(self.config.routes(), summary_messages(session), *self._limits())
+
+    def _sync_session(self) -> None:
+        active = self.session is not None
+        self.launcher.home.set_active(active)
+        for action in self.session_actions:
+            action.setEnabled(active)
+
+    def open_launcher(self) -> None:
+        self.launcher.present()
+
+    def toggle_visible(self) -> None:
+        """Прячет всё сразу. Возвращает оверлей, а вне сессии — главное окно."""
+        if self.overlay.isVisible() or self.launcher.isVisible():
+            self.launcher.hide()
+            self.overlay.hide()
+        elif self.session:
+            self.overlay.show()
+            self.overlay.raise_()
+        else:
+            self.launcher.present()
+
+    # --- настройки ---------------------------------------------------------
+
+    def _save(self) -> None:
+        error = self.config.save()
+        if error:
+            self.report(error)
+
+    def _sound_settings(self) -> tuple:
+        return (json.dumps(self.config["audio"], sort_keys=True), self.config.stt_key())
+
+    def apply_settings(self) -> None:
+        if not self.request:
+            self.overlay.set_model(self.config.llm["model"])
+        self.overlay.apply_ui()
+        self.guard.set_enabled(self.config["ui"]["hide_from_capture"])
+        self.launcher.home.refresh()
+        if not self.config["clipboard_watch"]:
+            self.clip = ""
+        self._show_attached()
+        self._save()
+        if self._sound_settings() != self._sound_used:
+            self._sound_used = self._sound_settings()
+            if self.listener:  # новые параметры звука вступают в силу сразу
+                self.stop_listening()
+                self.start_listening()
+
+    def set_prompt(self, text: str) -> None:
+        self.config["system_prompt"] = text
+        self._save()
+
+    def select_brevity(self, value: str) -> None:
+        self.config["brevity"] = value
+        self.overlay.set_brevity(value)
+        self.launcher.home.brevity.select(value)
+        self._save()
+
+    def select_language(self, code: str) -> None:
+        self.config["audio"]["language"] = code
+        self.apply_settings()
+
+    def set_files(self, paths: list) -> None:
+        self.config["files"] = paths
+        self._save()
+        self.load_knowledge()
+
+    def load_knowledge(self) -> None:
+        self._knowledge_number += 1
+        number, paths = self._knowledge_number, list(self.config["files"])
+        known = {d.path: d for d in self.knowledge.documents if not d.error}
+        self.launcher.home.show_files(list(known.values()))
+
+        def work():
+            base = KnowledgeBase([known.get(p) or load_document(p) for p in paths])
+            try:
+                self.knowledge_ready.emit(number, base)
+            except RuntimeError:
+                pass  # приложение закрывается
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_knowledge(self, number: int, base: KnowledgeBase) -> None:
+        if number == self._knowledge_number:
+            self.knowledge = base
+            self.launcher.home.show_files(base.documents)
+            self._show_attached()
+
+    def refresh_status(self) -> None:
+        """Состояние подключений на главной. Связь проверяется через GET /models."""
+        home = self.launcher.home
+        problem = self._sound_problem()
+        home.sound.set_state(problem or "Готов", "warning" if problem else "listening")
+        llm = self.config.llm
+        spares = len(self.config.routes()) - 1
+        current = (self.config["provider"], llm["base_url"], llm["api_key"], llm["model"], spares)
+        if not llm["base_url"].strip() or (not llm["api_key"] and not is_local(llm["base_url"])):
+            self._checked = None
+            what = "ключ не добавлен" if llm["base_url"].strip() else "не указан Base URL"
+            home.model.set_state(f"{current[0]}: {what}", "warning")
+            return
+        if current == self._checked:
+            return
+        self._checked = current
+        home.model.set_state("Проверяю подключение…", "border-input")
+
+        def work():
+            models, error = [], ""
+            try:
+                models = fetch_models(llm["base_url"], llm["api_key"])
+            except Exception as exc:
+                error = describe_error(exc)
+            try:
+                self.connection_checked.emit(current, models, error)
+            except RuntimeError:
+                pass  # приложение закрывается
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_connection(self, current: tuple, models: list, error: str) -> None:
+        if current != self._checked:
+            return  # настройки успели поменять
+        status = self.launcher.home.model
+        provider, model, spares = current[0], current[3], current[4]
+        if error:
+            self._checked = None  # при следующем открытии проверим снова
+            status.set_state(error.splitlines()[0], "danger")
+        elif not model:
+            status.set_state(f"{provider} подключён, выберите модель", "warning")
+        elif models and model.removeprefix("models/") not in models:
+            status.set_state(f"{model}: нет в списке провайдера", "warning")
+        else:
+            status.set_state(
+                f"{model} · {'есть резерв' if spares else 'подключено'}", "listening"
+            )
+
+    def _sound_problem(self) -> str:
+        audio = self.config["audio"]
+        if audio["mode"] == "local":
+            return "" if local_whisper_available() else "Не установлен faster-whisper"
+        if not audio["stt_model"]:
+            return "Не выбрана модель речи"
+        if not self.config.stt_key() and not is_local(audio["stt_base_url"]):
+            return "Не добавлен ключ"
+        return ""
+
+    # --- горячие клавиши ---------------------------------------------------
+
+    def _start_hotkeys(self) -> None:
+        self.hotkeys = HotkeyManager(self.config["hotkeys"], self)
+        self.hotkeys.pressed.connect(self.on_hotkey)
+        self.hotkeys.problem.connect(self._on_hotkey_problem)
+        self.hotkeys.start()
+
+    def _stop_hotkeys(self) -> None:
+        if self.hotkeys:
+            self.hotkeys.stop()
+            self.hotkeys.deleteLater()
+            self.hotkeys = None
+
+    def _on_hotkey_problem(self, text: str) -> None:
+        self.launcher.show_notice(text.replace("\n\n- ", " ").replace("\n- ", "; "))
+
+    def _on_recording(self, active: bool) -> None:
+        # Пока записывается новое сочетание, старые не должны срабатывать.
+        self._stop_hotkeys()
+        if not active:
+            self.launcher.show_notice("")
+            self._start_hotkeys()
+
+    def on_hotkey(self, action: str) -> None:
+        anytime = {
+            "toggle": self.toggle_visible,
+            "screenshot": self.ask_screenshot,
+            "add_screenshot": self.add_screenshot,
+            "ask_clipboard": self.ask_clipboard,
+            "listen": self.toggle_listening,
+            "opacity_up": lambda: self.set_opacity(self.config["ui"]["opacity"] + 5),
+            "opacity_down": lambda: self.set_opacity(self.config["ui"]["opacity"] - 5),
+        }
+        in_session = {
+            "focus_input": self.overlay.focus_input,
+            "click_through": self.toggle_click_through,
+            "previous": lambda: self.browse(-1),
+            "next": lambda: self.browse(1),
+            "scroll_up": lambda: self.overlay.scroll(-1),
+            "scroll_down": lambda: self.overlay.scroll(1),
+            "copy_code": self.copy_code,
+            "move_left": lambda: self.overlay.nudge(-60, 0),
+            "move_right": lambda: self.overlay.nudge(60, 0),
+            "move_up": lambda: self.overlay.nudge(0, -60),
+            "move_down": lambda: self.overlay.nudge(0, 60),
+            "wipe": self.wipe,
+        }
+        run = anytime.get(action) or (in_session.get(action) if self.session else None)
+        if run:
+            run()
+
+    def set_opacity(self, percent: int) -> None:
+        """Одна прозрачность на оба окна, откуда бы её ни меняли."""
+        self.overlay.set_opacity(percent)
+        percent = self.config["ui"]["opacity"]
+        self.launcher.set_opacity(percent)
+        self.launcher.customize.sync()
+        if self.overlay.isVisible():
+            self.overlay.notice(f"Прозрачность {100 - percent}%")
+
+    def toggle_click_through(self) -> None:
+        if not self.session:
+            return
+        enabled = not self.overlay.click_through
+        self.overlay.set_click_through(enabled)
+        if enabled:
+            key = self.config["hotkeys"]["click_through"]
+            self.overlay.notice(f"Клики проходят сквозь окно. Вернуть: {key}", 3000)
+
+    def toggle_masked(self) -> None:
+        self.config["ui"]["masked"] = not self.config["ui"]["masked"]
+        self.overlay.apply_ui()
+
+    def clear(self) -> None:
+        """Новый разговор: модель забывает прошлые вопросы, история на диске остаётся."""
+        self.llm.cancel()
+        self.request = 0
+        self.audio_pending = False
+        self.turns.clear()
+        self.position = -1
+        self.dialog.clear()
+        self.shots.clear()
+        self.clip = ""
+        self.phrases.clear()
+        self.unanswered.clear()
+        self.overlay.set_live("")
+        self.overlay.show_text("")
+        self._show_attached()
+
+    def wipe(self) -> None:
+        self.clear()
+        self.overlay.hide()
+        self.launcher.hide()
+
+    # --- прошлые ответы и копирование ----------------------------------------
+
+    def _show_turn(self) -> None:
+        turn, total = self.turns[self.position], len(self.turns)
+        self.copied = 0
+        live = bool(self.request) and self.position == total - 1
+        self.overlay.show_turn(turn, self._position_text(), live)
+
+    def _position_text(self) -> str:
+        """Номер ответа и сколько его пришлось ждать."""
+        turn, total = self.turns[self.position], len(self.turns)
+        parts = [f"{self.position + 1}/{total}"] if total > 1 else []
+        if turn.wait:
+            parts.append(f"{turn.wait:.1f} с".replace(".", ","))
+        return "  ·  ".join(parts)
+
+    def browse(self, step: int) -> None:
+        target = self.position + step
+        if 0 <= target < len(self.turns):
+            self.position = target
+            self._show_turn()
+
+    def _on_latest(self) -> bool:
+        return self.position == len(self.turns) - 1
+
+    def copy_code(self) -> None:
+        """Копирует блоки кода по очереди; если кода нет — весь ответ."""
+        blocks = self.overlay.code_blocks()
+        if blocks:
+            index = self.copied % len(blocks)
+            self.copied += 1
+            self.clipboard.setText(blocks[index])
+            which = f" {index + 1} из {len(blocks)}" if len(blocks) > 1 else ""
+            self.overlay.notice(f"Код{which} скопирован")
+        elif self.overlay.answer():
+            self.clipboard.setText(self.overlay.answer())
+            self.overlay.notice("Ответ скопирован")
+
+    # --- вложения: снимки и буфер обмена ---------------------------------------
+
+    def _show_attached(self) -> None:
+        parts = []
+        if self.shots:
+            parts.append(plural(len(self.shots), "снимок", "снимка", "снимков"))
+        if self.clip:
+            parts.append("буфер")
+        ready = sum(1 for d in self.knowledge.documents if not d.error)
+        if ready:
+            parts.append(plural(ready, "файл", "файла", "файлов"))
+        self.overlay.set_attached(" · ".join(parts))
+
+    def _on_clipboard(self) -> None:
+        if not self.session or not self.config["clipboard_watch"]:
+            return
+        if self.clipboard.ownsClipboard():
+            return  # это скопировали мы сами
+        self.clip = self._read_clipboard()
+        self._show_attached()
+
+    def _read_clipboard(self) -> str:
+        mime = self.clipboard.mimeData()
+        if mime is None or not mime.hasText() or is_secret(mime):
+            return ""
+        return mime.text().strip()[:CLIP_CHARS]
+
+    def ask_clipboard(self) -> None:
+        if not self.session:
+            self.start_session()
+        text = self.clip or self._read_clipboard()
+        if not text:
+            self.overlay.notice("В буфере обмена нет текста", 2500)
+            return
+        self.clip = ""
+        content = [text_part(f"Разбери скопированный текст или код и ответь по сути:\n\n{text}")]
+        self._send(content, "Буфер", text, text, text)
+
+    def _capture(self, send: bool) -> None:
+        if not self.session:
+            self.start_session()
+        session, settings = self.session, self.config["screen"]
+        image, side = grab_screen(settings["monitor"]), settings["max_side"]
+
+        def work():
+            url = error = ""
+            try:
+                url = encode_image(image, side)
+            except Exception as exc:
+                error = f"Скриншот не получен: {exc}"
+            try:
+                self.shot_ready.emit(session, url, error, send)
+            except RuntimeError:
+                pass  # приложение закрывается
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def add_screenshot(self) -> None:
+        self._capture(send=False)
+
+    def ask_screenshot(self) -> None:
+        self._capture(send=True)
+
+    def _on_shot(self, session, url: str, error: str, send: bool) -> None:
+        if session is not self.session:
+            return
+        if error:
+            self.overlay.show_error(error)
+            return
+        self.shots = [*self.shots, url][-MAX_SHOTS:]
+        if send:
+            many = len(self.shots) > 1
+            text = (
+                "Скриншоты моего экрана по порядку, это одна задача." if many
+                else "Скриншот моего экрана."
+            )
+            shown = plural(len(self.shots), "снимок", "снимка", "снимков")
+            self._send([text_part(text)], "Экран", shown, "Снимок экрана", "")
+        else:
+            self._show_attached()
+            self.overlay.notice(f"Снимков: {len(self.shots)}. Добавьте ещё или задайте вопрос", 2500)
+
+    # --- запросы к модели --------------------------------------------------
+
+    def _limits(self) -> tuple[float, float]:
+        return self.config["request_timeout"], self.config["first_answer_timeout"]
+
+    def _heard_context(self) -> str:
+        count = self.config["audio"]["context_phrases"]
+        return "\n".join(f"- {SPEAKERS[s]}: {p}" for s, p in list(self.phrases)[-count:])
+
+    def _messages(self, content: list, query: str) -> list[dict]:
+        """Промпт, материалы, память сессии и новый вопрос. Снимков уходит не больше трёх."""
+        if not query:  # на снимке вопрос не виден поиску: опираемся на прошлые вопросы
+            query = " ".join(t.question for t in self.turns[-3:])
+        system = "\n\n".join(p for p in (self.config.full_prompt(), self.knowledge.context(query)) if p)
+        left = MAX_SHOTS
+        messages = []
+        for message in reversed([*self.dialog, {"role": "user", "content": content}]):
+            if isinstance(message["content"], list):
+                parts = []
+                for part in reversed(message["content"]):
+                    if part["type"] == "image_url":
+                        left -= 1
+                        if left < 0:
+                            part = text_part("[более ранний снимок экрана]")
+                    parts.append(part)
+                message = {**message, "content": parts[::-1]}
+                if all(p["type"] == "text" for p in parts):  # так понимают и простые серверы
+                    message["content"] = "\n\n".join(p["text"] for p in message["content"])
+            messages.append(message)
+        return [{"role": "system", "content": system}, *messages[::-1]]
+
+    def _send(self, content: list, kind: str, shown: str, question: str, query: str) -> None:
+        problem = self.config.llm_problem()
+        if problem:
+            self.overlay.show_error(f"{problem}. Откройте «Настройка» → «Модель».")
+            return
+        if self.shots:
+            content = content + [
+                {"type": "image_url", "image_url": {"url": url}} for url in self.shots
+            ]
+            if kind != "Экран":
+                shown += f" · {plural(len(self.shots), 'снимок', 'снимка', 'снимков')}"
+            self.shots = []
+        self.audio_pending = False
+        self.unanswered.clear()
+        messages = self._messages(content, query)
+        routes = self.config.routes()
+        # Новый ответ не отбирает экран, если пользователь перечитывает старый, а вопрос не его.
+        follow = kind != "Услышано" or self._on_latest()
+        self.turns.append(Turn(kind, shown, question, content, model=routes[0]["model"]))
+        self._show_attached()
+        self.request = self.llm.ask(routes, messages, *self._limits())
+        if follow:
+            self.position = len(self.turns) - 1
+            self.overlay.set_model(routes[0]["model"])
+            self._show_turn()
+        else:
+            self.overlay.notice(f"Новый ответ: {self.config['hotkeys']['next']}", 3000)
+        self.overlay.set_live("")
+
+    def ask_text(self, text: str) -> None:
+        heard = self._heard_context()
+        content = f"Недавно прозвучало:\n{heard}\n\nВопрос: {text}" if heard else text
+        self._send([text_part(content)], "Вопрос", text, text, f"{text} {heard}")
+
+    def ask_heard(self) -> None:
+        heard, last = self._heard_context(), self.phrases[-1][1]
+        content = (
+            f"Последние фразы разговора:\n{heard}\n\n"
+            "Ответь на последний вопрос или реплику с учётом предыдущих."
+        )
+        question = "\n".join(self.unanswered or [last])
+        self._send([text_part(content)], "Услышано", last, question, heard)
+
+    def answer_heard_now(self) -> None:
+        """Enter в пустом поле: отправить снимки или ответить на услышанное."""
+        if self.shots:
+            self._send(
+                [text_part("Снимки моего экрана по порядку, это одна задача.")], "Экран",
+                plural(len(self.shots), "снимок", "снимка", "снимков"), "Снимок экрана", "",
+            )
+        elif self.phrases:
+            self.ask_heard()
+
+    def _on_chunk(self, rid: int, text: str) -> None:
+        if rid == self.request:
+            turn = self.turns[-1]
+            if not turn.answer:
+                turn.wait = time.monotonic() - turn.sent
+            turn.answer += text
+            if self._on_latest():
+                self.overlay.append(text)
+
+    def _on_rerouted(self, rid: int, model: str, reason: str) -> None:
+        if rid != self.request:
+            return
+        turn = self.turns[-1]
+        turn.answer, turn.model = "", model
+        self.overlay.set_model(model)
+        if self._on_latest():
+            self.overlay.restart_answer()
+        self.overlay.notice(f"{model}: {reason}", 4000)
+
+    def _on_finished(self, rid: int) -> None:
+        if rid != self.request:
+            return
+        turn = self.turns[-1]
+        self.request = 0
+        if self._on_latest():
+            self.overlay.end_answer()
+            self.overlay.set_position(self._position_text())
+        content = turn.content
+        if turn.kind == "Услышано":
+            content = [text_part(turn.question)]
+        self.dialog += [
+            {"role": "user", "content": content},
+            {"role": "assistant", "content": turn.answer},
+        ]
+        del self.dialog[:-DIALOG_MESSAGES]
+        if self.session and self.config["save_history"]:
+            error = self.store.add(self.session, turn.kind, turn.question, turn.answer, turn.model)
+            if error:
+                self.overlay.notice(error, 4000)
+        self._answer_pending()
+
+    def _on_failed(self, rid: int, text: str) -> None:
+        if rid == self.request:
+            self.request = 0
+            self.audio_pending = False  # после ошибки (например, 429) не повторяем сразу
+            self.turns[-1].error = text
+            if self._on_latest():
+                self.overlay.show_error(text)
+
+    def _answer_pending(self) -> None:
+        if self.audio_pending and self.phrases:
+            self.ask_heard()
+
+    # --- звук --------------------------------------------------------------
+
+    def toggle_listening(self) -> None:
+        if self.listener:
+            self.stop_listening()
+            return
+        if not self.session:
+            self.start_session()
+        if not self.listener:  # сессия могла включить звук сама
+            self.start_listening()
+
+    def start_listening(self) -> None:
+        self.phrases.clear()
+        self.unanswered.clear()
+        self.overlay.set_live("")
+        listener = AudioListener(self.config["audio"], self.config.stt_key(), self)
+        self.listener = listener
+        listener.phrase.connect(self._on_phrase)
+        listener.status.connect(self._on_audio_status)
+        listener.listening.connect(self._on_listening)
+        listener.failed.connect(self._on_audio_failed)
+        listener.finished.connect(self._on_listener_finished)
+        listener.start()
+
+    def stop_listening(self) -> None:
+        if self.listener:
+            self.listener.stop()
+            self.old_listeners.add(self.listener)  # держим ссылку, пока поток не завершится
+            self.listener = None
+        self.audio_pending = False
+        self.overlay.set_listening(False)
+        self.overlay.set_live("")
+
+    def _on_listening(self, active: bool) -> None:
+        if self.sender() is self.listener:
+            self.overlay.set_listening(active)
+
+    def _on_audio_status(self, text: str) -> None:
+        if self.sender() is self.listener:
+            self.overlay.set_live(text)
+
+    def _on_audio_failed(self, text: str) -> None:
+        if self.sender() is self.listener:
+            self.overlay.set_live("")
+            if self.turns:
+                self.overlay.notice(text, 5000)  # не портим ответ на экране
+            else:
+                self.overlay.show_error(text)
+
+    def _on_listener_finished(self) -> None:
+        listener = self.sender()
+        self.old_listeners.discard(listener)
+        if listener is self.listener:
+            self.listener = None
+            self.overlay.set_listening(False)
+        listener.deleteLater()
+
+    def _on_phrase(self, source: str, text: str) -> None:
+        if self.sender() is not self.listener or not self.session:
+            return
+        self.phrases.append((source, text))
+        self.unanswered.append(text)
+        if self.config["save_history"]:
+            self.store.hear(self.session, SPEAKERS[source], text)
+        # На свои слова с микрофона автоответ не нужен, если слышно и собеседника.
+        own = source == "mic" and self.config["audio"]["source"] == "both"
+        auto = self.config["audio"]["auto_answer"] and not own
+        if auto and not self.request:
+            self.ask_heard()
+            return
+        # Ответ на экране не трогаем: новая фраза ждёт своей очереди отдельной строкой.
+        self.audio_pending = self.audio_pending or auto
+        self.overlay.set_live(text if self.audio_pending else f"{text}  ·  Enter — ответить")
+
+    # --- завершение --------------------------------------------------------
+
+    def shutdown(self) -> None:
+        self.launcher.customize.flush()
+        self.launcher.home.flush()
+        self._stop_hotkeys()
+        self.llm.cancel()
+        for client in self.summaries:
+            client.cancel()
+        self.stop_listening()
+        if self.session:
+            self._export(self.session, summary=False)
+        for listener in list(self.old_listeners):
+            listener.wait(3000)
+        self.overlay.save_geometry()
+        error = self.config.save()
+        if error:
+            log.error(error)
+        self.tray.hide()
+
+
+def install_error_hooks(controller: Controller) -> None:
+    """Непойманные ошибки пишутся в app.log и показываются в окне, не закрывая приложение."""
+
+    def report(kind, value, trace):
+        log.error("Непойманная ошибка", exc_info=(kind, value, trace))
+        try:
+            controller.crashed.emit(f"Внутренняя ошибка: {value}. Подробности в app.log.")
+        except RuntimeError:
+            pass
+
+    sys.excepthook = report
+    threading.excepthook = lambda a: report(a.exc_type, a.exc_value, a.exc_traceback)
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[
+            logging.handlers.RotatingFileHandler(
+                APP_DIR / "app.log", maxBytes=500_000, backupCount=1, encoding="utf-8"
+            )
+        ],
+    )
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setWindowIcon(app_icon())
+    app.setStyle("Fusion")
+    app.setPalette(theme.palette())
+    app.setQuitOnLastWindowClosed(False)
+    lock = QLockFile(str(Path(tempfile.gettempdir()) / f"{APP_NAME.lower()}.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(100):
+        print("Приложение уже запущено: ищите значок в трее.")
+        return 1
+    controller = Controller(app)
+    install_error_hooks(controller)
+    QTimer.singleShot(0, controller.start)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

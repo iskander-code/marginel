@@ -1,0 +1,20 @@
+PyQt6>=6.6
+httpx>=0.27
+markdown-it-py>=3.0
+Pygments>=2.17
+numpy>=1.26
+PyAudioWPatch>=0.2.12
+pypdf>=5.0
+# Text recognition in scanned PDFs (built into Windows, works offline):
+winrt-runtime>=3.0
+winrt-Windows.Data.Pdf>=3.0
+winrt-Windows.Foundation>=3.0
+winrt-Windows.Foundation.Collections>=3.0
+winrt-Windows.Globalization>=3.0
+winrt-Windows.Graphics.Imaging>=3.0
+winrt-Windows.Media.Ocr>=3.0
+winrt-Windows.Storage>=3.0
+winrt-Windows.Storage.Streams>=3.0
+
+# Optional, for local speech recognition:
+# faster-whisper>=1.0

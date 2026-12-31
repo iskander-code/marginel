@@ -1,0 +1,111 @@
+"""Глобальные горячие клавиши через WinAPI RegisterHotKey (без перехвата клавиатуры)."""
+from __future__ import annotations
+
+import ctypes
+import threading
+from ctypes import wintypes
+
+from PyQt6.QtCore import QObject, pyqtSignal
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.RegisterHotKey.restype = wintypes.BOOL
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetMessageW.argtypes = [
+    ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+]
+user32.GetMessageW.restype = ctypes.c_int
+user32.PeekMessageW.argtypes = [*user32.GetMessageW.argtypes, wintypes.UINT]
+user32.PostThreadMessageW.argtypes = [
+    wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+]
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+WM_QUIT = 0x0012
+WM_HOTKEY = 0x0312
+MOD_NOREPEAT = 0x4000
+MODIFIERS = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
+KEYS = {
+    "space": 0x20, "enter": 0x0D, "tab": 0x09, "backspace": 0x08, "esc": 0x1B, "insert": 0x2D, "delete": 0x2E,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "\\": 0xDC, "`": 0xC0,  # физические клавиши, раскладка не важна
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+}
+REPEATABLE = {  # эти можно удерживать
+    "opacity_up", "opacity_down", "scroll_up", "scroll_down",
+    "move_left", "move_right", "move_up", "move_down",
+}
+
+
+def parse_hotkey(text: str) -> tuple[int, int]:
+    """'Ctrl+Shift+S' → (модификаторы, код клавиши)."""
+    mods = vk = 0
+    for part in (p.strip().lower() for p in text.split("+")):
+        if part in MODIFIERS:
+            mods |= MODIFIERS[part]
+        elif part in KEYS:
+            vk = KEYS[part]
+        elif len(part) == 1 and part.isascii() and part.isalnum():
+            vk = ord(part.upper())
+        else:
+            raise ValueError(f"неизвестная клавиша «{part}»")
+    if not mods or not vk:
+        raise ValueError("нужны модификатор и клавиша")
+    return mods, vk
+
+
+class HotkeyManager(QObject):
+    pressed = pyqtSignal(str)
+    problem = pyqtSignal(str)
+
+    def __init__(self, bindings: dict[str, str], parent: QObject | None = None):
+        super().__init__(parent)
+        self._bindings = dict(bindings)
+        self._thread: threading.Thread | None = None
+        self._thread_id = 0
+        self._ready = threading.Event()
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        self._ready.wait(2)
+
+    def stop(self) -> None:
+        if self._thread and self._thread.is_alive():
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+            self._thread.join(2)
+
+    def _loop(self) -> None:
+        # Клавиши принадлежат потоку, который их зарегистрировал: здесь же и цикл сообщений.
+        self._thread_id = kernel32.GetCurrentThreadId()
+        msg = wintypes.MSG()
+        # Очередь сообщений появляется при первом обращении; без неё stop() был бы не услышан.
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        actions: dict[int, str] = {}
+        errors: list[str] = []
+        for number, (action, combo) in enumerate(self._bindings.items(), start=1):
+            try:
+                mods, vk = parse_hotkey(combo)
+            except ValueError as exc:
+                errors.append(f"{combo}: {exc}")
+                continue
+            if action not in REPEATABLE:
+                mods |= MOD_NOREPEAT
+            if user32.RegisterHotKey(None, number, mods, vk):
+                actions[number] = action
+            else:
+                errors.append(f"{combo}: занята другой программой")
+        self._ready.set()
+        try:
+            if errors:
+                self.problem.emit("Не работают горячие клавиши:\n\n- " + "\n- ".join(errors))
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY and msg.wParam in actions:
+                    self.pressed.emit(actions[msg.wParam])
+        except RuntimeError:
+            pass  # объект Qt удалён при выходе
+        finally:
+            for number in actions:
+                user32.UnregisterHotKey(None, number)
