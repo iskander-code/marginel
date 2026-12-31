@@ -1,4 +1,4 @@
-"""Окно сессии: разговор с моделью в большом или малом размере."""
+"""Окно сессии: разговор с моделью в большом или малом размере либо полоска суфлёра."""
 from __future__ import annotations
 
 import time
@@ -15,9 +15,11 @@ from PyQt6.QtWidgets import (
 from core import winapi
 from core.config import APP_NAME, BREVITY
 from core.i18n import t
+from core.llm_client import short_name
 from ui import theme
 from ui.chat import COLUMN, PADDING, Chat, QuestionField, Welcome, tool
 from ui.markdown import code_blocks
+from ui.prompter import Prompter
 
 MIN_OPACITY, MAX_OPACITY = 15, 100
 MIN_WIDTH, MIN_LIMIT = 300, 160
@@ -121,6 +123,7 @@ class Overlay(QWidget):
     retry_requested = pyqtSignal()
     copy_requested = pyqtSignal(str, str)
     turn_reached = pyqtSignal(int)
+    smart_toggled = pyqtSignal()
 
     def __init__(self, ui: dict):
         super().__init__(
@@ -131,6 +134,8 @@ class Overlay(QWidget):
         )
         self.ui = ui
         self.click_through = False
+        self.prompting = False  # окно свёрнуто в полоску суфлёра
+        self.smart = False      # следующий вопрос уйдёт умной модели
         self._glass = MAX_OPACITY
         self._limit = 440
         self._position = ""
@@ -172,6 +177,7 @@ class Overlay(QWidget):
         # Подпись не перехватывает мышь, чтобы за неё тоже можно было тащить окно.
         self.model.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.fresh = tool(self.clear_requested.emit, t("Начать разговор заново"))
+        self.strip = tool(self.toggle_prompter, t("Суфлёр: полоска вверху экрана"))
         self.size_button = tool(self.toggle_size)
         self.glass = tool(self._toggle_glass, t("Прозрачность. Ещё можно Ctrl + колесо мыши"))
         self.gear = tool(self.settings_requested.emit, t("Открыть {0}", APP_NAME))
@@ -180,6 +186,7 @@ class Overlay(QWidget):
             row.addWidget(widget)
         row.addWidget(self.model, 1)
         row.addWidget(self.fresh)
+        row.addWidget(self.strip)
         row.addWidget(self.size_button)
         row.addWidget(self.glass)
         row.addWidget(self.gear)
@@ -241,6 +248,9 @@ class Overlay(QWidget):
         tools.setSpacing(2)
         self.camera = tool(self.screenshot_requested.emit, t("Вопрос по экрану"))
         tools.addWidget(self.camera)
+        self.star = tool(self._toggle_smart, t("Отвечать умной моделью"))
+        self.star.setCheckable(True)
+        tools.addWidget(self.star)
         self.styles = QButtonGroup(self)
         for number, (value, (title, _)) in enumerate(BREVITY.items()):
             button = QPushButton(t(title), checkable=True)
@@ -258,7 +268,26 @@ class Overlay(QWidget):
         tools.addWidget(self.send)
         column.addLayout(tools)
         root.addWidget(self.bottom)
+        self.prompter = Prompter(self.ui["prompter_speed"])
+        self.prompter.close_requested.connect(self.toggle_prompter)
+        self.prompter.hide()
+        root.addWidget(self.prompter, 1)
         self._listening = False
+
+    def _toggle_smart(self) -> None:
+        self.set_smart(not self.smart)
+        self.smart_toggled.emit()
+
+    def set_smart(self, on: bool) -> None:
+        self.smart = on
+        self.star.setChecked(on)
+        self._paint_icons()
+
+    def set_routing(self, enabled: bool) -> None:
+        """Без автовыбора модель одна, и переключать нечего."""
+        self.star.setVisible(enabled)
+        if not enabled and self.smart:
+            self.set_smart(False)
 
     def set_brevity(self, value: str) -> None:
         self.styles.button(list(BREVITY).index(value)).setChecked(True)
@@ -282,9 +311,13 @@ class Overlay(QWidget):
         self.chat.set_look(font, theme.answer_css(size, masked), masked)
         self._paint_icons()
         self.set_opacity(self.ui["opacity"])
+        self.prompter.renderer.masked = masked
+        self.prompter.set_default_speed(self.ui["prompter_speed"])
         self.input.fit()
         self._fit()
         self._keep_place()
+        if self.prompting:
+            self._place_prompter()
 
     def _paint_icons(self) -> None:
         c = theme.COLOR
@@ -297,6 +330,9 @@ class Overlay(QWidget):
         self.size_button.setIcon(theme.icon("shrink" if big else "expand", idle))
         self.size_button.setToolTip(t("Маленькое окно") if big else t("Большое окно"))
         self.camera.setIcon(theme.icon("camera", idle))
+        self.strip.setIcon(theme.icon("prompter", idle))
+        self.star.setIcon(theme.icon("star", c["accent"] if self.smart else idle, self.smart))
+        self.prompter.look(self.ui["masked"], idle)
         self.chat.welcome.paint_icons(idle)
         self.send.setIcon(theme.icon(
             "stop" if self._busy else "send", idle if self.ui["masked"] else c["bg"], True
@@ -341,7 +377,9 @@ class Overlay(QWidget):
         area = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         base = QColor(theme.COLOR["bg"])
         # Полностью прозрачные точки пропускают мышь, поэтому альфа не опускается до нуля.
-        base.setAlpha(round(255 * self._glass / 100))
+        # Полоска суфлёра прозрачнее обычного окна: под ней видно собеседника.
+        share = self._glass / 100 * (0.8 if self.prompting else 1)
+        base.setAlpha(round(255 * share))
         painter.setBrush(base)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(area, 12, 12)
@@ -361,7 +399,7 @@ class Overlay(QWidget):
         if enabled:
             # Иначе нажатия продолжали бы уходить в спрятанное поле ввода.
             winapi.release_focus(int(self.winId()))
-        self.bottom.setVisible(not enabled)
+        self.bottom.setVisible(not enabled and not self.prompting)
         if enabled:
             self.glass_row.hide()
         self._paint_icons()
@@ -372,8 +410,12 @@ class Overlay(QWidget):
         self.dot.setToolTip(t("Слушаю системный звук") if active else t("Слушать системный звук"))
         self._paint_icons()
 
-    def set_model(self, name: str) -> None:
-        self._model = name
+    def set_model(self, name: str, role: str = "") -> None:
+        """Коротко, кто отвечает. Полное имя стоит под самим ответом."""
+        self._model = short_name(name)
+        if role == "fallback":
+            self._model = f"{t('резерв')} · {self._model}"
+        self.prompter.set_label(self._model)
         self._show_model()
 
     def set_position(self, text: str) -> None:
@@ -389,6 +431,8 @@ class Overlay(QWidget):
         """Короткое сообщение на месте имени модели."""
         self.model.set_full_text(text)
         self._notice_timer.start(msec)
+        if self.prompting:
+            self.prompter.notice(text)
 
     # --- содержимое --------------------------------------------------------
 
@@ -400,6 +444,7 @@ class Overlay(QWidget):
         self.chat.reset()
         self._show_model()
         self._fit()
+        self._feed_prompter()
 
     def add_turn(self, turn, follow: bool) -> None:
         """Новый вопрос. follow — перейти к нему, иначе пользователь дочитывает старый ответ."""
@@ -416,8 +461,11 @@ class Overlay(QWidget):
         self._current = index
         self._fit()
         self._keep_place()
+        self._feed_prompter()
 
     def _on_reached(self, index: int) -> None:
+        if self.prompting:
+            return  # лента спрятана: её прокрутку вызвал не пользователь
         self._current = index
         self.turn_reached.emit(index)
 
@@ -435,6 +483,7 @@ class Overlay(QWidget):
         self.chat.show_note(text)
         self._fit()
         self.chat.to_end()
+        self._feed_prompter()
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -451,10 +500,13 @@ class Overlay(QWidget):
         if text == self.live.full_text():
             return
         self.live.set_full_text(text)
-        self.live.setVisible(bool(text))
+        self.live.setVisible(bool(text) and not self.prompting)
         self._fit()
 
     def scroll(self, direction: int) -> None:
+        if self.prompting:
+            self.prompter.script.rewind(direction)
+            return
         self.chat.page(direction)
 
     def nudge(self, dx: int, dy: int) -> None:
@@ -467,6 +519,8 @@ class Overlay(QWidget):
         self._fit()
 
     def focus_input(self) -> None:
+        if self.prompting:
+            self.toggle_prompter()
         if self.click_through:
             self.set_click_through(False)
         self.show()
@@ -482,6 +536,7 @@ class Overlay(QWidget):
         view = self.chat.turns[-1]
         view.busy = self._busy
         view.render()
+        self._feed_prompter()
         self.chat.relayout()  # читают с начала, поэтому лента не прыгает вслед за текстом
         self._fit()
         # Длинный ответ рисуется дольше: обновляем реже, чтобы окно не подвисало.
@@ -506,7 +561,7 @@ class Overlay(QWidget):
 
     def _fit(self) -> None:
         """Малое окно подгоняет высоту под текущий ответ. Пока ответ идёт, оно только растёт."""
-        if self._fitting or self.ui["expanded"]:
+        if self._fitting or self.prompting or self.ui["expanded"]:
             return
         self._fitting = True
         try:
@@ -534,6 +589,9 @@ class Overlay(QWidget):
 
     def toggle_size(self) -> None:
         """Большое окно ↔ малое. У каждого своё место и размер."""
+        if self.prompting:
+            self.toggle_prompter()
+            return
         self.save_geometry()
         self.ui["expanded"] = not self.ui["expanded"]
         self._restore_geometry()
@@ -541,9 +599,60 @@ class Overlay(QWidget):
         self._fit()
         self._keep_place()
 
+    # --- суфлёр ------------------------------------------------------------
+
+    def toggle_prompter(self) -> None:
+        """Обычное окно ↔ полоска. Ответ и его поток не трогаем: меняется только показ."""
+        current = self._current
+        if not self.prompting:
+            self.save_geometry()
+            self.prompting = True
+            for part in (self.bar, self.glass_row, self.chat, self.live, self.bottom):
+                part.hide()
+            self.prompter.show()
+            self._feed_prompter()
+            self._place_prompter()
+            self.prompter.setFocus()
+            return
+        self.prompter.hide()
+        self.bar.show()
+        self.chat.show()
+        self.live.setVisible(bool(self.live.full_text()))
+        self.bottom.setVisible(not self.click_through)
+        self.layout().activate()
+        self._restore_geometry()
+        self.layout().activate()
+        self.prompting = False
+        self._current = current
+        self._fit()
+        self._keep_place()
+        self.input.setFocus()
+        self.update()
+
+    def _place_prompter(self) -> None:
+        """По центру самого верха того монитора, на котором было окно."""
+        screen = QGuiApplication.screenAt(self.geometry().center()) or self.screen()
+        area = screen.availableGeometry()
+        width = min(int(self.ui["prompter_width"]), area.width())
+        self.layout().activate()  # иначе спрятанные части не дадут окну сжаться
+        self.setGeometry(
+            area.left() + (area.width() - width) // 2, area.top(),
+            width, int(self.ui["prompter_height"]),
+        )
+
+    def _feed_prompter(self) -> None:
+        if not self.prompting:
+            return
+        if self.chat.note.text():
+            self.prompter.show_note(self.chat.note.text())
+        elif self.chat.turns:
+            self.prompter.show_turn(self.chat.turns[self._current].turn)
+        else:
+            self.prompter.show_note(t("Здесь появится ответ"))
+
     def _keep_place(self) -> None:
         """После смены размера или вида на экране остаётся тот же ответ."""
-        if self.chat.turns:
+        if self.chat.turns and not self.prompting:
             self.layout().activate()  # иначе лента ещё старой высоты
             self.chat.relayout()
             self.chat.go_to(self._current)
@@ -574,6 +683,8 @@ class Overlay(QWidget):
             self.setGeometry(area.right() - 450, area.top() + 48, 420, MIN_LIMIT)
 
     def save_geometry(self) -> None:
+        if self.prompting:
+            return  # место обычного окна запомнено при входе в суфлёр
         if self.ui["expanded"]:
             self.ui["big_geometry"] = [self.x(), self.y(), self.width(), self.height()]
         else:

@@ -33,7 +33,7 @@ from core.hotkeys import HotkeyManager
 from core.i18n import decimal, plural, t
 from core.knowledge import KnowledgeBase
 from core.knowledge import load as load_document
-from core.llm_client import LLMClient, describe_error, fetch_models
+from core.llm_client import LLMClient, describe_error, fetch_models, has_image, short_name
 from ui import theme
 from ui.launcher import Launcher
 from ui.overlay import Overlay
@@ -132,9 +132,14 @@ class Turn:
     sent: float = field(default_factory=time.monotonic)
     wait: float = 0  # секунд до первых слов ответа
     query: str = ""  # по каким словам искать в материалах
+    role: str = ""  # fast | smart | fallback, пусто — основная модель
 
     def info(self) -> str:
-        return f"{self.model}  ·  {t('{0} с', decimal(self.wait))}" if self.wait else self.model
+        parts = [t("резерв")] if self.role == "fallback" else []
+        parts.append(self.model)
+        if self.wait:
+            parts.append(t("{0} с", decimal(self.wait)))
+        return "  ·  ".join(parts)
 
 
 def text_part(text: str) -> dict:
@@ -160,6 +165,7 @@ class Controller(QObject):
         self.llm = LLMClient(self)
         self.llm.chunk.connect(self._on_chunk)
         self.llm.rerouted.connect(self._on_rerouted)
+        self.llm.answered.connect(self._on_answered)
         self.llm.finished.connect(self._on_finished)
         self.llm.failed.connect(self._on_failed)
         self.restart = False
@@ -217,8 +223,9 @@ class Controller(QObject):
         self.overlay.retry_requested.connect(self.retry)
         self.overlay.copy_requested.connect(self._copy)
         self.overlay.turn_reached.connect(self._on_reached)
+        self.overlay.smart_toggled.connect(self._on_smart)
         self.overlay.set_brevity(self.config["brevity"])
-        self.overlay.set_model(self.config.llm["model"])
+        self._show_next_model()
 
     def _build_launcher(self) -> None:
         self.launcher = Launcher(self.config, self.store)
@@ -297,7 +304,8 @@ class Controller(QObject):
         if fresh:
             self.session = self.store.new_session(self.config.llm["model"])
             self.clear()
-            self.overlay.set_model(self.config.llm["model"])
+            self.overlay.set_smart(False)
+            self._show_next_model()
             self._sync_session()
         self.launcher.hide()
         self.overlay.show()
@@ -313,6 +321,8 @@ class Controller(QObject):
         self.clear()
         if self.overlay.click_through:
             self.overlay.set_click_through(False)
+        if self.overlay.prompting:
+            self.overlay.toggle_prompter()
         self.overlay.hide()
         self._sync_session()
         self.launcher.open("home")
@@ -413,7 +423,7 @@ class Controller(QObject):
 
     def apply_settings(self) -> None:
         if not self.request:
-            self.overlay.set_model(self.config.llm["model"])
+            self._show_next_model()
         self.overlay.apply_ui()
         self.guard.set_enabled(self.config["ui"]["hide_from_capture"])
         self.launcher.home.refresh()
@@ -478,9 +488,9 @@ class Controller(QObject):
         home = self.launcher.home
         problem = self._sound_problem()
         home.sound.set_state(problem or t("Готов"), "warning" if problem else "listening")
-        llm = self.config.llm
+        llm = self.config.routes()[0]
         spares = len(self.config.routes()) - 1
-        current = (self.config["provider"], llm["base_url"], llm["api_key"], llm["model"], spares)
+        current = (llm["provider"], llm["base_url"], llm["api_key"], llm["model"], spares)
         if not llm["base_url"].strip() or (not llm["api_key"] and not is_local(llm["base_url"])):
             self._checked = None
             what = t("ключ не добавлен") if llm["base_url"].strip() else t("не указан Base URL")
@@ -569,8 +579,10 @@ class Controller(QObject):
             "focus_input": self.overlay.focus_input,
             "click_through": self.toggle_click_through,
             "expand": self.overlay.toggle_size,
-            "previous": lambda: self.browse(-1),
-            "next": lambda: self.browse(1),
+            "prompter": self.toggle_prompter,
+            "prompter_pause": self.pause_prompter,
+            "previous": lambda: self._step(-1),
+            "next": lambda: self._step(1),
             "scroll_up": lambda: self.overlay.scroll(-1),
             "scroll_down": lambda: self.overlay.scroll(1),
             "copy_code": self.copy_code,
@@ -657,6 +669,21 @@ class Controller(QObject):
         if 0 <= target < len(self.turns):
             self.position = target
             self._show_turn()
+
+    def _step(self, step: int) -> None:
+        """Те же клавиши листают ответы в окне и меняют скорость суфлёра."""
+        if self.overlay.prompting:
+            self.overlay.prompter.change_speed(step)
+        else:
+            self.browse(step)
+
+    def toggle_prompter(self) -> None:
+        self.overlay.show()  # полоска нужна на экране, даже если окно спрятали
+        self.overlay.toggle_prompter()
+
+    def pause_prompter(self) -> None:
+        if self.overlay.prompting:
+            self.overlay.prompter.toggle_pause()
 
     def _on_latest(self) -> bool:
         return self.position == len(self.turns) - 1
@@ -756,6 +783,32 @@ class Controller(QObject):
 
     # --- запросы к модели --------------------------------------------------
 
+    def _task(self, kind: str, content: list) -> str:
+        """Какая модель нужна: smart для снимков и по кнопке, fast для остального."""
+        if self.overlay.smart or self.shots or has_image(content):
+            return "smart"
+        # Уточнение к недавнему снимку: отвечать должен тот, кто его видит.
+        if kind == "Вопрос" and any(has_image(turn.content) for turn in self.turns[-3:]):
+            return "smart"
+        return "fast"
+
+    def _show_next_model(self) -> None:
+        """До первого ответа в статус-баре стоит модель, которой уйдёт вопрос."""
+        self.overlay.set_routing(self.config["routing"]["enabled"])
+        if not self.turns:
+            route = self._next_route()
+            self.overlay.set_model(route["model"], route["role"])
+
+    def _next_route(self) -> dict:
+        return self.config.routes("smart" if self.overlay.smart else "fast")[0]
+
+    def _on_smart(self) -> None:
+        """Кнопка со звездой. Имя того, кто уже ответил, остаётся в статус-баре."""
+        self._show_next_model()
+        if self.turns:
+            name = short_name(self._next_route()["model"])
+            self.overlay.notice(t("Дальше отвечает {0}", name))
+
     def _limits(self) -> tuple[float, float]:
         return self.config["request_timeout"], self.config["first_answer_timeout"]
 
@@ -763,12 +816,12 @@ class Controller(QObject):
         count = self.config["audio"]["context_phrases"]
         return "\n".join(f"- {SPEAKERS[s]}: {p}" for s, p in list(self.phrases)[-count:])
 
-    def _messages(self, content: list, query: str) -> list[dict]:
+    def _messages(self, content: list, query: str, shots: int = MAX_SHOTS) -> list[dict]:
         """Промпт, материалы, память сессии и новый вопрос. Снимков уходит не больше трёх."""
         if not query:  # на снимке вопрос не виден поиску: опираемся на прошлые вопросы
             query = " ".join(turn.question for turn in self.turns[-3:])
         system = "\n\n".join(p for p in (self.config.full_prompt(), self.knowledge.context(query)) if p)
-        left = MAX_SHOTS
+        left = shots
         messages = []
         for message in reversed([*self.dialog, {"role": "user", "content": content}]):
             if isinstance(message["content"], list):
@@ -786,7 +839,8 @@ class Controller(QObject):
         return [{"role": "system", "content": system}, *messages[::-1]]
 
     def _send(self, content: list, kind: str, shown: str, question: str, query: str) -> None:
-        problem = self.config.llm_problem()
+        task = self._task(kind, content)
+        problem = self.config.llm_problem(task)
         if problem:
             self.overlay.show_error(t("{0}. Откройте «Настройка» → «Модель».", problem))
             return
@@ -802,18 +856,20 @@ class Controller(QObject):
         self._close_unfinished()
         self.audio_pending = False
         self.unanswered.clear()
-        messages = self._messages(turn.content, turn.query)
-        routes = self.config.routes()
+        routes = self.config.routes(self._task(turn.kind, turn.content))
+        # Быстрая модель может не понимать картинок, и с ними она отвечает дольше.
+        shots = 0 if routes[0]["role"] == "fast" else MAX_SHOTS
+        messages = self._messages(turn.content, turn.query, shots)
         # Новый ответ не отбирает экран, если пользователь перечитывает старый, а вопрос не его.
         follow = turn.kind != "Услышано" or self._on_latest()
-        turn.model = routes[0]["model"]
+        turn.model, turn.role = routes[0]["model"], routes[0]["role"]
         self.turns.append(turn)
         self._show_attached()
         self.request = self.llm.ask(routes, messages, *self._limits())
         self.overlay.add_turn(turn, follow)
         if follow:
             self.position = len(self.turns) - 1
-            self.overlay.set_model(routes[0]["model"])
+            self.overlay.set_model(turn.model, turn.role)
             self._show_turn()
         else:
             self.overlay.notice(t("Новый ответ: {0}", self.config['hotkeys']['next']), 3000)
@@ -855,10 +911,16 @@ class Controller(QObject):
         if rid != self.request:
             return
         turn = self.turns[-1]
-        turn.answer, turn.model = "", model
-        self.overlay.set_model(model)
+        turn.answer, turn.model, turn.role = "", model, "fallback"
+        self.overlay.set_model(model, turn.role)
         self.overlay.refresh_answer()
         self.overlay.notice(f"{model}: {reason}", 4000)
+
+    def _on_answered(self, rid: int, model: str, role: str) -> None:
+        """Пришли первые слова: в статус-баре тот, кто отвечает на самом деле."""
+        if rid == self.request:
+            self.turns[-1].model, self.turns[-1].role = model, role
+            self.overlay.set_model(model, role)
 
     def _on_finished(self, rid: int) -> None:
         if rid != self.request:

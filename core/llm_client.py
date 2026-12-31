@@ -143,6 +143,24 @@ def fetch_models(base_url: str, api_key: str) -> list[str]:
     return sorted(ids, key=str.lower)
 
 
+def short_name(model: str) -> str:
+    """Короткое имя для статус-бара: gemini-2.5-flash-lite → flash-lite.
+
+    Списка моделей здесь нет: отбрасываем поставщика, семейство, версии и служебные слова.
+    """
+    name = model.strip().rpartition("/")[2].partition(":")[0]
+    parts = [
+        part for part in name.split("-")
+        if part and not any(c.isdigit() for c in part)
+        and part.lower() not in ("preview", "latest", "exp", "experimental", "instruct", "it")
+    ]
+    return "-".join(parts[1:]) or name
+
+
+def has_image(content) -> bool:
+    return isinstance(content, list) and any(part["type"] == "image_url" for part in content)
+
+
 GEMINI_HOST = "generativelanguage.googleapis.com"
 
 
@@ -215,6 +233,7 @@ class LLMClient(QObject):
 
     chunk = pyqtSignal(int, str)
     rerouted = pyqtSignal(int, str, str)  # запрос, новая модель, причина
+    answered = pyqtSignal(int, str, str)  # запрос, кто на самом деле отвечает, его роль
     finished = pyqtSignal(int)
     failed = pyqtSignal(int, str)
 
@@ -261,6 +280,8 @@ class LLMClient(QObject):
                     for text in self._stream(route, messages, limit, cancel):
                         if cancel.is_set():
                             return
+                        if not got_text:
+                            self.answered.emit(rid, route["model"], route.get("role", ""))
                         got_text = True
                         self.chunk.emit(rid, text)
                     if cancel.is_set():

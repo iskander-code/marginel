@@ -261,6 +261,18 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
     elif name == "stop":
         p.setBrush(tint)
         p.drawRoundedRect(QRectF(4.5, 4.5, 7, 7), 1, 1)
+    elif name == "prompter":  # полоска у верхнего края и строки под ней
+        p.drawRoundedRect(QRectF(2.5, 3, 11, 4.5), 1.5, 1.5)
+        lines((5, 10.3), (11, 10.3))
+        lines((6.5, 13), (9.5, 13))
+    elif name == "pause":
+        lines((6, 4), (6, 12))
+        lines((10, 4), (10, 12))
+    elif name == "play":
+        lines((5.5, 3.8), (12, 8), (5.5, 12.2), (5.5, 3.8))
+    elif name == "star":
+        lines((8, 2.5), (9.6, 6.2), (13.6, 6.6), (10.6, 9.2), (11.5, 13.1), (8, 11),
+              (4.5, 13.1), (5.4, 9.2), (2.4, 6.6), (6.4, 6.2), (8, 2.5))
     elif name == "copy":
         p.drawRoundedRect(QRectF(5.5, 5.5, 7.5, 7.5), 1.5, 1.5)
         lines((3.5, 10.3), (3, 10.3), (3, 3), (10.3, 3), (10.3, 3.5))

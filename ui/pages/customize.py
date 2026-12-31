@@ -12,7 +12,10 @@ from PyQt6.QtWidgets import (
 
 from core import i18n, updates
 from core.audio_listener import local_whisper_available, loopback_devices
-from core.config import APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, THINKING, Config, is_local
+from core.config import (
+    APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, PROMPTER_HEIGHT, PROMPTER_SPEED,
+    PROMPTER_WIDTH, THINKING, Config, is_local,
+)
 from core.hotkeys import parse_hotkey
 from core.i18n import UI_LANGUAGES, t
 from core.llm_client import describe_error, fetch_models
@@ -28,6 +31,8 @@ HOTKEY_TITLES = {
     "listen": "Слушать звук",
     "click_through": "Клики сквозь окно",
     "expand": "Размер окна",
+    "prompter": "Суфлёр",
+    "prompter_pause": "Пауза суфлёра",
     "previous": "Предыдущий ответ",
     "next": "Следующий ответ",
     "scroll_up": "Листать вверх",
@@ -76,10 +81,13 @@ class CustomizePage(Page):
         self._timer.timeout.connect(self.changed)
         self._models_loaded.connect(self._on_models)
         self._devices_loaded.connect(self._on_devices)
+        self.picks: list[tuple] = []  # карточка, провайдер, модель, ключ
         self.sections = {
             "model": self._model_card(),
+            "routing": self._routing_card(),
             "spares": self._spare_card(),
             "window": self._window_card(),
+            "prompter": self._prompter_card(),
             "sound": self._sound_card(),
             "session": self._session_card(),
             "hotkeys": self._hotkeys_card(),
@@ -89,7 +97,7 @@ class CustomizePage(Page):
         for card in self.sections.values():
             self.body.addWidget(card)
         self.body.addStretch(1)
-        for note in (self.model_note, self.spare_note, self.stt_note, self.hotkey_note):
+        for note in (self.model_note, self.routing_note, self.spare_note, self.stt_note, self.hotkey_note):
             note.setText("")
         self._show_provider()
         self._sync_spares()
@@ -137,38 +145,15 @@ class CustomizePage(Page):
         )
         self.spares: list[tuple[Combo, Combo]] = []
         self.spare_keys: list[QLineEdit] = []
+        self.spare_note = self._note()
         saved = self.config["fallbacks"]
         for number in range(MAX_FALLBACKS):
-            provider = Combo()
-            provider.addItem(t("Не использовать"), "")
-            for name in self.config["providers"]:
-                provider.addItem(name, name)
-            model = Combo(editable=True)
-            model.lineEdit().setPlaceholderText("Model ID")
-            if number < len(saved):
-                provider.setCurrentIndex(provider.findData(saved[number]["provider"]))
-                model.setEditText(saved[number]["model"])
-            load = Button(t("Загрузить модели"))
-            provider.currentIndexChanged.connect(self._sync_spares)
-            model.editTextChanged.connect(self._touch)
-            load.clicked.connect(lambda _c, m=model, p=provider, b=load: self._fetch_spare(p, m, b))
+            choice = saved[number] if number < len(saved) else {"provider": "", "model": ""}
+            provider, model, key = self._pick(
+                card, t("Резерв {0}", number + 1), t("Не использовать"), choice, self.spare_note
+            )
             self.spares.append((provider, model))
-            key = QLineEdit(placeholderText="API Key")
-            key.setEchoMode(QLineEdit.EchoMode.Password)
-            key.textEdited.connect(lambda text, p=provider: self._set_spare_key(p, text))
-            page = Button(t("Получить ключ"))
-            page.clicked.connect(lambda _c, p=provider: self._open_key_page(p))
-            key.setProperty("button", page)
             self.spare_keys.append(key)
-            card.row(t("Резерв {0}", number + 1), provider)
-            row = QWidget()
-            row.setLayout(self._beside(key, page))
-            row.layout().setContentsMargins(0, 0, 0, 0)
-            key.setProperty("row", row)
-            card.row("", row)
-            card.row("", self._beside(model, load))
-            provider.setProperty("button", load)
-        self.spare_note = self._note()
         self.first_timeout = self._spin(
             QSpinBox(minimum=3, maximum=300, suffix=t(" с")), int(self.config["first_answer_timeout"])
         )
@@ -176,21 +161,81 @@ class CustomizePage(Page):
         card.row(t("Ждать ответа"), self.first_timeout)
         return card
 
+    def _routing_card(self) -> Card:
+        card = Card(
+            t("Автовыбор модели"),
+            t("Быстрая отвечает на текст и услышанное, умная — на снимки экрана. Умную можно "
+            "включить и вручную, кнопкой со звездой в окне сессии. Если модель упёрлась в лимит "
+            "или молчит, отвечает резервная из раздела ниже."),
+        )
+        routing = self.config["routing"]
+        self.routing = self._check(
+            t("Smart Routing: подбирать модель под задачу"), routing["enabled"]
+        )
+        self.routing.toggled.connect(self._sync_spares)
+        card.row("", self.routing)
+        self.routing_note = self._note()
+        self.slots: dict[str, tuple[Combo, Combo]] = {}
+        for name, title in (("fast", t("Быстрая")), ("smart", t("Умная"))):
+            provider, model, _ = self._pick(
+                card, title, t("Основная модель"), routing[name], self.routing_note
+            )
+            self.slots[name] = (provider, model)
+        card.row("", self.routing_note)
+        return card
+
+    def _pick(self, card: Card, title: str, empty: str, choice: dict, note: Note) -> tuple:
+        """Выбор модели: провайдер, при необходимости его ключ и Model ID."""
+        provider = Combo()
+        provider.addItem(empty, "")
+        for name in self.config["providers"]:
+            provider.addItem(name, name)
+        model = Combo(editable=True)
+        model.lineEdit().setPlaceholderText("Model ID")
+        if choice["provider"]:
+            provider.setCurrentIndex(provider.findData(choice["provider"]))
+            model.setEditText(choice["model"])
+        load = Button(t("Загрузить модели"))
+        provider.currentIndexChanged.connect(self._sync_spares)
+        model.editTextChanged.connect(self._touch)
+        load.clicked.connect(lambda: self._fetch_pick(provider, model, load, note))
+        provider.setProperty("button", load)
+        key = QLineEdit(placeholderText="API Key")
+        key.setEchoMode(QLineEdit.EchoMode.Password)
+        key.textEdited.connect(lambda text: self._set_spare_key(provider, text))
+        page = Button(t("Получить ключ"))
+        page.clicked.connect(lambda: self._open_key_page(provider))
+        key.setProperty("button", page)
+        row = QWidget()
+        row.setLayout(self._beside(key, page))
+        row.layout().setContentsMargins(0, 0, 0, 0)
+        key.setProperty("row", row)
+        card.row(title, provider)
+        card.row("", row)
+        card.row("", self._beside(model, load))
+        self.picks.append((card, provider, model, key))
+        return provider, model, key
+
     def _sync_spares(self, *_args) -> None:
-        for provider, model in self.spares:
-            used = bool(provider.currentData())
+        for card, provider, model, _ in self.picks:
+            allowed = card is not self.sections["routing"] or self.routing.isChecked()
+            used = allowed and bool(provider.currentData())
+            provider.setEnabled(allowed)
             model.setEnabled(used)
             provider.property("button").setEnabled(used)
         self._show_spare_keys()
         self._touch()
 
     def _show_spare_keys(self) -> None:
-        """Поле ключа нужно, только если резерв у другого провайдера и не на этом компьютере."""
-        for (provider, _), key in zip(self.spares, self.spare_keys):
+        """Поле ключа нужно, только если провайдер другой и не на этом компьютере."""
+        for card, provider, _, key in self.picks:
             name = provider.currentData()
             item = self.config["providers"].get(name)
-            needed = bool(item) and name != self.config["provider"] and not is_local(item["base_url"])
-            self.sections["spares"].form.setRowVisible(key.property("row"), needed)
+            needed = (
+                bool(item) and provider.isEnabled()
+                and name != self.config["provider"] and not is_local(item["base_url"])
+            )
+            card.form.setRowVisible(key.property("row"), needed)
             key.property("button").setVisible(name in KEY_PAGES)
             if needed and key.text() != item["api_key"]:
                 key.setText(item["api_key"])
@@ -203,10 +248,10 @@ class CustomizePage(Page):
     def _open_key_page(self, provider: Combo) -> None:
         QDesktopServices.openUrl(QUrl(KEY_PAGES[provider.currentData()]))
 
-    def _fetch_spare(self, provider: Combo, model: Combo, button: Button) -> None:
+    def _fetch_pick(self, provider: Combo, model: Combo, button: Button, note: Note) -> None:
         self._touch()
         item = self.config["providers"][provider.currentData()]
-        self._fetch(model, button, self.spare_note, item["base_url"], item["api_key"])
+        self._fetch(model, button, note, item["base_url"], item["api_key"])
 
     def _session_card(self) -> Card:
         card = Card(t("Сессия"))
@@ -294,6 +339,28 @@ class CustomizePage(Page):
         card.row(t("Размер шрифта"), self.font_size)
         for box in (self.masked, self.hidden):
             card.row("", box)
+        return card
+
+    def _prompter_card(self) -> Card:
+        ui = self.config["ui"]
+        card = Card(
+            t("Суфлёр"),
+            t("Узкая полоска вверху экрана, под камерой. Ответ прокручивается сам. Скорость "
+            "меняет колесо мыши над полоской. Размер букв зависит от высоты."),
+        )
+
+        def number(limits, step, suffix, value):
+            low, high = limits
+            box = QSpinBox(minimum=low, maximum=high, singleStep=step, suffix=suffix)
+            return self._spin(box, int(value))
+
+        pixels = t(" точек")
+        self.prompter_speed = number(PROMPTER_SPEED, 10, t(" слов/мин"), ui["prompter_speed"])
+        self.prompter_width = number(PROMPTER_WIDTH, 20, pixels, ui["prompter_width"])
+        self.prompter_height = number(PROMPTER_HEIGHT, 4, pixels, ui["prompter_height"])
+        card.row(t("Обычная скорость"), self.prompter_speed)
+        card.row(t("Ширина полоски"), self.prompter_width)
+        card.row(t("Высота полоски"), self.prompter_height)
         return card
 
     def _sound_card(self) -> Card:
@@ -452,6 +519,10 @@ class CustomizePage(Page):
             for provider, model in self.spares
             if provider.currentData()
         ]
+        config["routing"] = {"enabled": self.routing.isChecked()} | {
+            name: {"provider": provider.currentData(), "model": model.currentText().strip()}
+            for name, (provider, model) in self.slots.items()
+        }
         config["thinking"] = self.thinking.currentData()
         config["first_answer_timeout"] = self.first_timeout.value()
         config["save_history"] = self.save_history.isChecked()
@@ -472,6 +543,9 @@ class CustomizePage(Page):
             font_size=self.font_size.value(),
             masked=self.masked.isChecked(),
             hide_from_capture=self.hidden.isChecked(),
+            prompter_speed=self.prompter_speed.value(),
+            prompter_width=self.prompter_width.value(),
+            prompter_height=self.prompter_height.value(),
         )
         config["audio"].update(
             source=self.source.currentData(),
@@ -603,7 +677,7 @@ class CustomizePage(Page):
     def _on_models(self, target, models: list, error: str) -> None:
         combo, button, note, provider = target
         button.setEnabled(True)
-        spare = any(combo is model for _, model in self.spares)
+        spare = any(combo is model for _, _, model, _ in self.picks)
         if combo is self.stt_model:
             button.setEnabled(self.stt_mode.currentData() == "cloud")
             speech = [m for m in models if "whisper" in m.lower() or "transcri" in m.lower()]

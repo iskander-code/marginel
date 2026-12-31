@@ -21,7 +21,7 @@ from PyQt6.QtCore import QCoreApplication
 from core import history, i18n, knowledge, llm_client, updates
 from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
-from core.llm_client import ApiError, LLMClient, fetch_models
+from core.llm_client import ApiError, LLMClient, fetch_models, short_name
 
 app = QCoreApplication([])
 DEFAULTS["ui"]["language"] = "ru"
@@ -108,6 +108,37 @@ class ConfigTest(Files):
         self.assertEqual([r["model"] for r in config.routes()], ["", "s"])
         config["fallbacks"] = []
         self.assertIn("ключ не добавлен", config.llm_problem())
+
+    def test_smart_routing(self):
+        config = self.load({
+            "provider": "Groq", "thinking": "medium",
+            "providers": {"Groq": {"base_url": "https://g", "api_key": "k", "model": "main"},
+                          "My": {"base_url": "https://m", "api_key": "k2", "model": ""}},
+            "routing": {"fast": {"provider": "Groq", "model": "quick"},
+                        "smart": {"provider": "My", "model": "eyes"}},
+            "fallbacks": [{"provider": "Groq", "model": "quick"}]})
+        names = lambda task: [(r["model"], r["role"]) for r in config.routes(task)]
+        self.assertEqual(names("fast"), [("main", ""), ("quick", "fallback")])  # выключен
+        self.assertEqual(names("smart"), names("fast"))
+        config["routing"]["enabled"] = True
+        self.assertEqual(names("fast"), [("quick", "fast")])  # сама себе не резерв
+        self.assertEqual(names("smart"), [("eyes", "smart"), ("quick", "fallback")])
+        self.assertEqual(config.routes("smart")[0]["api_key"], "k2")
+        self.assertNotEqual(config.routes("fast")[0]["efforts"], config.routes("smart")[0]["efforts"])
+        config["providers"]["My"]["api_key"] = ""  # слот не готов — отвечает основная
+        self.assertEqual(names("smart")[0], ("main", ""))
+        broken = self.load({"routing": {"enabled": True, "fast": {"provider": "нет", "model": "x"},
+                                        "smart": 5}})
+        self.assertEqual(broken["routing"]["fast"], {"provider": "", "model": ""})
+        broken.routes("smart")
+
+    def test_short_model_name(self):
+        for full, short in (
+            ("gemini-2.5-flash-lite", "flash-lite"), ("models/gemini-3.1-pro-preview", "pro"),
+            ("meta/llama-3.3-70b-versatile:free", "versatile"), ("claude-opus-4-5", "opus"),
+            ("gpt-5", "gpt-5"), ("spare", "spare"), ("", ""),
+        ):
+            self.assertEqual(short_name(full), short)
 
 
 class LLMTest(unittest.TestCase):

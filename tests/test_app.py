@@ -30,7 +30,8 @@ cc.DEFAULTS["providers"]["Groq"] = {"base_url": fake.URL, "api_key": "good", "mo
 cc.DEFAULTS["audio"]["listen_on_start"] = False
 
 import main
-from PyQt6.QtCore import QMimeData, Qt, QUrl
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit
 
@@ -70,6 +71,12 @@ class AppTest(unittest.TestCase):
         fake.seen.clear()
         c = self.c
         c.config["fallbacks"] = []
+        c.config["routing"]["enabled"] = False
+        c.overlay.set_routing(False)
+        if c.overlay.prompting:
+            c.overlay.toggle_prompter()
+        script = c.overlay.prompter.script
+        script.paused, script.speed = False, 130
         c.config.llm["model"] = "a-model"
         c.config["save_history"] = True
         c.config["auto_summary"] = False
@@ -186,6 +193,145 @@ class AppTest(unittest.TestCase):
         self.assertEqual((turn.model, turn.error), ("spare", ""))
         self.assertTrue(turn.answer.startswith("Привет"))
         self.assertEqual(self.c.session["items"][-1]["model"], "spare")
+
+    def routing(self, fast="quick-model", smart="eyes"):
+        self.c.config["routing"].update(
+            enabled=True, fast={"provider": "Groq", "model": fast},
+            smart={"provider": "Groq", "model": smart},
+        )
+        self.c._show_next_model()
+
+    def shot(self):
+        self.c.shot_ready.emit(self.c.session, "data:image/jpeg;base64,AA==", "", True)
+        self.ready()
+
+    def test_model_is_picked_for_the_task(self):
+        self.routing()
+        self.assertTrue(self.o.star.isVisible())
+        self.assertEqual(self.o.model.full_text(), "model")  # до вопроса видно, кто ответит
+        self.ask("текст")
+        self.shot()
+        self.assertTrue(self.o.model.full_text().startswith("eyes"))
+        self.ask("а вторая строка?")  # уточнение к снимку
+        self.c.phrases.append(("system", "Почему?"))
+        self.c.ask_heard()
+        self.ready()
+        self.o.star.click()
+        self.assertEqual(self.o.model.full_text(), "Дальше отвечает eyes")
+        pump(1.7)
+        self.assertTrue(self.o.model.full_text().startswith("model"))  # ответила пока она
+        self.ask("сложный вопрос")
+        self.o.star.click()
+        self.assertEqual([b["model"] for b in fake.chats()],
+                         ["quick-model", "eyes", "eyes", "quick-model", "eyes"])
+        images = ["image_url" in str(b["messages"]) for b in fake.chats()]
+        self.assertEqual(images, [False, True, True, False, True])  # быстрой снимки не нужны
+        self.c.config["routing"]["enabled"] = False
+        self.c.apply_settings()
+        self.assertFalse(self.o.star.isVisible())
+        self.ask("как раньше")
+        self.assertEqual(fake.chats()[-1]["model"], "a-model")
+
+    def test_status_shows_who_really_answered(self):
+        for broken in ("429", "stall"):
+            LLMClient._paused.clear()
+            self.routing(fast=broken)
+            self.c.config["first_answer_timeout"] = 1
+            self.c.config["fallbacks"] = [{"provider": "Groq", "model": "spare"}]
+            self.ask("?")
+            pump(4.2, lambda: "резерв · spare" in self.o.model.full_text())  # сообщение о сбое гаснет
+            self.assertIn("резерв · spare", self.o.model.full_text())
+            self.assertIn("резерв", self.o.chat.turns[-1]._info.text())
+        self.c.config["first_answer_timeout"] = 25
+
+    def test_routing_settings(self):
+        page = self.c.launcher.customize
+        provider, model = page.slots["smart"]
+        self.assertFalse(provider.isEnabled())
+        page.routing.setChecked(True)
+        provider.setCurrentIndex(provider.findData("Groq"))
+        model.setEditText("eyes")
+        speed = page.prompter_speed.value()
+        page.prompter_speed.setValue(200)
+        page.flush()
+        self.assertEqual(self.c.config.routes("smart")[0]["model"], "eyes")
+        self.assertEqual(self.o.prompter.script.speed, 200)
+        self.assertTrue(self.o.star.isVisible())
+        page.prompter_speed.setValue(speed)
+        provider.setCurrentIndex(0)
+        page.routing.setChecked(False)
+        page.flush()
+        self.assertFalse(provider.isEnabled())
+
+    def test_prompter_during_an_answer(self):
+        self.ask("раз")
+        before, script = self.o.geometry(), self.o.prompter.script
+        self.c.config.llm["model"] = "slow"
+        self.o.asked.emit("долго")
+        self.assertTrue(pump(4, lambda: self.c.turns[-1].answer))
+        written = self.c.turns[-1].answer
+        self.key("prompter")
+        area = self.o.screen().availableGeometry()
+        self.assertEqual((self.o.y(), self.o.height()), (area.top(), 96))
+        self.assertLessEqual(abs(self.o.geometry().center().x() - area.center().x()), 1)
+        middle = script.mapToGlobal(script.rect().center()).x()
+        self.assertLessEqual(abs(middle - area.center().x()), 2)  # строка под камерой
+        self.assertFalse(self.o.bar.isVisible() or self.o.chat.isVisible())
+        self.assertIn(written.split()[0], script.text)
+        hwnd = int(self.o.winId())
+        self.assertTrue(winapi.is_capture_hidden(hwnd))
+        self.assertTrue(winapi._get_style(hwnd, -20) & 0x80)  # нет в панели задач и Alt+Tab
+        for _ in range(3):  # туда и обратно, пока идёт поток
+            self.key("prompter")
+            pump(0.05)
+            self.key("prompter")
+        self.assertTrue(self.c.request)
+        self.ready()
+        answer = self.c.turns[-1].answer
+        self.assertTrue(answer.startswith(written) and len(answer) > len(written))
+        self.assertIn("второй", script.text)  # дописалось уже в полоске
+        self.key("prompter")
+        self.assertEqual(self.o.geometry(), before)
+        self.assertEqual([t.question for t in self.c.turns], ["раз", "долго"])
+        self.assertEqual((self.c.position, self.o._current), (1, 1))
+        self.assertIn("второй", self.o.chat.turns[-1].view.toPlainText())
+
+    def test_prompter_scrolls_and_pauses(self):
+        self.ask("?")
+        self.c.turns[-1].answer = "Слово за словом идёт длинный ответ. " * 60
+        self.key("prompter")
+        script = self.o.prompter.script
+        self.assertEqual(script.offset, 0)
+        script._resume = 0
+        self.key("next")  # в суфлёре эти клавиши меняют скорость, а не ответ
+        self.assertEqual((script.speed, self.c.position), (140, 0))
+        self.wheel(self.o.prompter, 120)
+        self.assertEqual(script.speed, 150)
+        script.speed = 400
+        self.assertTrue(pump(3, lambda: script.offset > 3))
+        QTest.keyClick(self.o.prompter, Qt.Key.Key_Space)
+        place = script.offset
+        pump(0.2)
+        self.assertEqual(script.offset, place)
+        self.c.turns[-1].answer += "Ещё немного."
+        self.o._render_last()  # новый текст не сбрасывает место чтения
+        self.assertEqual(script.offset, place)
+        self.key("prompter_pause")
+        script._resume = 0
+        self.assertTrue(pump(3, lambda: script.offset > place))
+        self.key("wipe")
+        self.o.show()
+        self.assertEqual(script.offset, 0)
+        self.key("focus_input")  # печатать можно только в обычном окне
+        self.assertFalse(self.o.prompting)
+
+    @staticmethod
+    def wheel(widget, delta):
+        spot = QPointF(widget.rect().center())
+        app.sendEvent(widget, QWheelEvent(
+            spot, widget.mapToGlobal(spot), QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        ))
 
     def test_spare_key_is_entered_in_place(self):
         page, providers = self.c.launcher.customize, self.c.config["providers"]

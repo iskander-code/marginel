@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -99,6 +99,12 @@ DEFAULTS: dict = {
         for name, url in PRESETS.items()
     },
     "fallbacks": [],  # [{"provider": ..., "model": ...}] — по порядку, если основная не ответила
+    # Автовыбор: пустой провайдер в слоте означает основную модель. Резерв общий — fallbacks.
+    "routing": {
+        "enabled": False,
+        "fast": {"provider": "", "model": ""},   # текст и услышанные реплики
+        "smart": {"provider": "", "model": ""},  # снимки экрана и сложные задачи
+    },
     "system_prompt": "",
     "brevity": "short",
     "thinking": "fast",
@@ -140,6 +146,9 @@ DEFAULTS: dict = {
         "expanded": True,  # большое окно сессии или малое
         "geometry": [],  # малое: x, y, ширина, предел высоты
         "big_geometry": [],
+        "prompter_speed": 130,  # суфлёр: слов в минуту
+        "prompter_width": 760,
+        "prompter_height": 96,
     },
     "hotkeys": {
         "toggle": "Ctrl+\\",
@@ -150,6 +159,8 @@ DEFAULTS: dict = {
         "listen": "Ctrl+Shift+L",
         "click_through": "Ctrl+Shift+C",
         "expand": "Ctrl+Alt+Enter",
+        "prompter": "Ctrl+Shift+T",
+        "prompter_pause": "Ctrl+Shift+Space",
         "previous": "Ctrl+Alt+Left",
         "next": "Ctrl+Alt+Right",
         "scroll_up": "Ctrl+Alt+PageUp",
@@ -164,12 +175,18 @@ DEFAULTS: dict = {
         "wipe": "Ctrl+Alt+Backspace",
     },
 }
+PROMPTER_SPEED = (40, 400)  # слов в минуту
+PROMPTER_WIDTH = (320, 2400)
+PROMPTER_HEIGHT = (48, 260)
 # Допустимые значения: config.json могли править вручную.
 _RANGES = {
     ("request_timeout",): (5, 600),
     ("first_answer_timeout",): (3, 300),
     ("ui", "opacity"): (15, 100),
     ("ui", "font_size"): (8, 24),
+    ("ui", "prompter_speed"): PROMPTER_SPEED,
+    ("ui", "prompter_width"): PROMPTER_WIDTH,
+    ("ui", "prompter_height"): PROMPTER_HEIGHT,
     ("screen", "max_side"): (640, 4096),
     ("audio", "rms_threshold"): (0.0005, 0.5),
     ("audio", "silence_seconds"): (0.3, 5),
@@ -304,6 +321,9 @@ class Config:
             and f.get("provider") in data["providers"]
             and isinstance(f.get("model"), str)
         ][:MAX_FALLBACKS]
+        for name in ("fast", "smart"):
+            if data["routing"][name]["provider"] not in data["providers"]:
+                data["routing"][name] = {"provider": "", "model": ""}
         data["files"] = [f for f in data["files"] if isinstance(f, str)]
         if data["brevity"] not in BREVITY:
             data["brevity"] = DEFAULTS["brevity"]
@@ -354,21 +374,40 @@ class Config:
         """Адрес, ключ и модель выбранного провайдера."""
         return self.data["providers"][self.data["provider"]]
 
-    def routes(self) -> list[dict]:
-        """Основная модель и резервные по порядку. Неполные резервы пропускаются."""
-        result = [dict(self.llm)]
+    def _route(self, choice: dict, role: str) -> dict | None:
+        """Модель из слота или резерва. None, если она настроена не до конца."""
+        item = self.data["providers"].get(choice["provider"])
+        model = choice["model"].strip()
+        if not item or not model or not (item["api_key"] or is_local(item["base_url"])):
+            return None
+        return {**item, "model": model, "provider": choice["provider"], "role": role}
+
+    def routes(self, task: str = "fast") -> list[dict]:
+        """Модель под задачу (fast или smart), затем резервные по порядку.
+
+        Без автовыбора, а также если слот пуст, первой идёт основная модель.
+        """
+        routing = self.data["routing"]
+        first = self._route(routing[task], task) if routing["enabled"] else None
+        result = [first or {**self.llm, "provider": self.data["provider"], "role": ""}]
         for spare in self.data["fallbacks"]:
-            item = self.data["providers"][spare["provider"]]
-            route = {**item, "model": spare["model"].strip()}
-            ready = route["model"] and (route["api_key"] or is_local(route["base_url"]))
-            if ready and route not in result:
+            route = self._route(spare, "fallback")
+            if route and all(
+                any(route[k] != other[k] for k in ("base_url", "api_key", "model"))
+                for other in result
+            ):
                 result.append(route)
-        efforts = THINKING[self.data["thinking"]][1]
+        # Быстрой модели размышлять незачем: её выбрали ради скорости.
+        quick = first is not None and task == "fast"
+        efforts = THINKING["fast" if quick else self.data["thinking"]][1]
         return [{**route, "efforts": efforts} for route in result]
 
-    def llm_problem(self) -> str:
+    def llm_problem(self, task: str = "fast") -> str:
         """Чего не хватает, чтобы задать вопрос. Пусто, если всё готово."""
-        if len(self.routes()) > 1:
+        routes = self.routes(task)
+        if routes[0]["role"]:
+            return ""  # слот попадает в список, только если настроен до конца
+        if len(routes) > 1:
             return ""  # ответит резервная модель
         name = self.data["provider"]
         if not self.llm["base_url"].strip():
