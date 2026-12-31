@@ -30,7 +30,8 @@ cc.DEFAULTS["providers"]["Groq"] = {"base_url": fake.URL, "api_key": "good", "mo
 cc.DEFAULTS["audio"]["listen_on_start"] = False
 
 import main
-from PyQt6.QtCore import QMimeData, QUrl
+from PyQt6.QtCore import QMimeData, Qt, QUrl
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit
 
 from core import winapi
@@ -92,6 +93,85 @@ class AppTest(unittest.TestCase):
         self.o.asked.emit(text)
         self.ready()
 
+    def question(self):
+        return self.o.chat.turns[self.o._current].question.text()
+
+    def text(self):
+        return "".join(view.view.toPlainText() for view in self.o.chat.turns)
+
+    def test_whole_conversation_is_on_screen(self):
+        chat, bar = self.o.chat, self.o.chat.verticalScrollBar()
+        self.assertTrue(chat.welcome.isVisible())
+        for text in ("первый", "второй", "третий"):
+            self.ask(text)
+        pump(0.1)
+        self.assertFalse(chat.welcome.isVisible())
+        self.assertEqual([v.question.text() for v in chat.turns], ["первый", "второй", "третий"])
+        self.assertLessEqual(abs(bar.value() - chat.turns[2].y()), 8)  # новый вопрос наверху
+        bar.setValue(0)  # пользователь долистал сам
+        self.assertEqual(self.c.position, 0)
+        chat.down.click()
+        self.assertEqual((self.c.position, bar.value()), (2, bar.maximum()))
+
+    def test_stop_keeps_what_was_written(self):
+        self.c.config.llm["model"] = "slow"
+        self.o.asked.emit("долго")
+        self.assertTrue(pump(4, lambda: self.c.turns[-1].answer))
+        self.o.send.click()
+        turn = self.c.turns[-1]
+        self.assertEqual((self.c.request, turn.error), (0, ""))
+        written = turn.answer
+        pump(0.6)
+        self.assertEqual(turn.answer, written)
+        self.assertEqual(self.c.dialog[-1]["content"], written)
+
+    def test_answer_again_replaces_the_last_one(self):
+        self.ask("раз")
+        self.ask("два")
+        before = len(self.c.dialog)
+        self.o.chat.turns[-1]._retry.click()
+        self.ready()
+        self.assertEqual([t.question for t in self.c.turns], ["раз", "два"])
+        self.assertEqual((len(self.o.chat.turns), len(self.c.dialog)), (2, before))
+        body = [m["content"] for m in fake.chats()[-1]["messages"][1:]]
+        self.assertEqual((body[0], body[-1], len(body)), ("раз", "два", 3))
+
+    def test_copy_link_above_code(self):
+        self.ask("?")
+        saved = app.clipboard().text()
+        self.o.chat.turns[-1].view.anchorClicked.emit(QUrl("copy:1"))
+        self.assertEqual(app.clipboard().text(), "второй")
+        app.clipboard().setText(saved)
+
+    def test_two_sizes(self):
+        self.ask("?")
+        big = self.o.geometry()
+        self.key("expand")
+        self.assertLess(self.o.width(), big.width())
+        self.assertFalse(self.c.config["ui"]["expanded"])
+        self.assertTrue(self.o.chat.turns[-1].isVisible())
+        small = self.o.geometry()
+        bar = self.o.chat.verticalScrollBar()
+        self.assertLessEqual(abs(bar.value() - self.o.chat.turns[-1].y()), 8)
+        self.key("expand")
+        self.assertEqual(self.o.geometry(), big)
+        self.key("expand")
+        self.assertEqual(self.o.geometry().topLeft(), small.topLeft())
+        self.key("expand")
+
+    def test_enter_and_line_break(self):
+        asked, field = [], self.o.input
+        self.o.asked.connect(asked.append)
+        self.addCleanup(self.o.asked.disconnect, asked.append)
+        height = field.height()
+        QTest.keyClicks(field, "a")
+        QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClicks(field, "b")
+        self.assertGreater(field.height(), height)
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertEqual((asked, field.toPlainText(), field.height()), (["a\nb"], "", height))
+        self.ready()
+
     def test_windows_are_hidden_from_capture(self):
         for window in (self.o, self.c.launcher):
             window.show()
@@ -132,7 +212,7 @@ class AppTest(unittest.TestCase):
         saved = dict(self.c.config.llm)
         self.c.config.llm.update(base_url="https://example.invalid", api_key="")
         self.o.asked.emit("?")
-        self.assertIn("ключ не добавлен", self.o._error)
+        self.assertIn("ключ не добавлен", self.o.chat.note.text())
         self.c.config.llm.update(saved)
 
     def test_half_typed_address(self):
@@ -168,14 +248,14 @@ class AppTest(unittest.TestCase):
             self.ask(text)
         self.key("previous")
         self.key("previous")
-        self.assertIn("первый", self.o.context.text())
+        self.assertIn("первый", self.question())
         self.assertIn("1/3", self.o.model.full_text())
         self.c.phrases.append(("system", "Новый вопрос"))
         self.c.ask_heard()
         self.ready()
-        self.assertIn("первый", self.o.context.text())  # автоответ не отобрал экран
+        self.assertIn("первый", self.question())  # автоответ не отобрал экран
         self.key("next")
-        self.assertIn("второй", self.o.context.text())
+        self.assertIn("второй", self.question())
         saved = app.clipboard().text()
         self.key("copy_code")
         self.assertEqual(app.clipboard().text(), "def f():\n    return 1")
@@ -242,7 +322,8 @@ class AppTest(unittest.TestCase):
         self.assertTrue(path.exists())  # запись есть сразу, итог дописывается позже
         self.assertTrue(pump(5, lambda: "## Итог" in path.read_text(encoding="utf-8")))
         self.assertIn("Итог добавлен", self.c.launcher.notice.text())
-        self.assertTrue(self.c.store.load_all()[0]["summary"])
+        saved = {s["id"]: s for s in self.c.store.load_all()}  # начатые в одну секунду не упорядочены
+        self.assertTrue(saved[session["id"]]["summary"])
         self.assertEqual(len(self.c.summaries), 0)
 
     def test_nothing_on_disk_when_history_is_off(self):
@@ -314,8 +395,8 @@ class AppTest(unittest.TestCase):
         self.assertEqual((self.c.config["ui"]["opacity"], self.o.slider.value()), (100, 0))
         self.assertAlmostEqual(launcher.windowOpacity(), 1.0, 2)
         self.assertLess(dim, 0.7)
-        size = self.o.view.document().defaultFont().pointSize()
-        for target in (self.o.view.viewport(), self.o.context, self.o.input):
+        size = self.o.chat.turns[-1].view.document().defaultFont().pointSize()
+        for target in (self.o.chat.turns[-1].view.viewport(), self.o.chat.turns[-1].question, self.o.input):
             self.c.set_opacity(90)
             spot = target.mapToGlobal(target.rect().center()) * self.o.devicePixelRatioF()
             where = (spot.y() & 0xFFFF) << 16 | (spot.x() & 0xFFFF)
@@ -330,7 +411,7 @@ class AppTest(unittest.TestCase):
             user32.SetKeyboardState((ctypes.c_ubyte * 256)())
             self.assertEqual(self.c.config["ui"]["opacity"], 15, target)
         self.assertEqual(self.c.config["ui"]["opacity"], 15)
-        self.assertEqual(self.o.view.document().defaultFont().pointSize(), size)
+        self.assertEqual(self.o.chat.turns[-1].view.document().defaultFont().pointSize(), size)
         self.key("opacity_up")
         self.assertEqual(self.c.config["ui"]["opacity"], 20)
         customize.font_size.setValue(12)  # другая правка не возвращает старую прозрачность
@@ -341,19 +422,22 @@ class AppTest(unittest.TestCase):
 
     def test_links_do_not_erase_answer(self):
         self.ask("?")
-        text = self.o.view.toPlainText()
-        self.o.view.anchorClicked.emit(QUrl("docs/readme.md"))
-        self.o.view.anchorClicked.emit(QUrl("ms-settings:display"))
-        self.assertEqual(self.o.view.toPlainText(), text)
+        text = self.text()
+        self.o.chat.turns[-1].view.anchorClicked.emit(QUrl("docs/readme.md"))
+        self.o.chat.turns[-1].view.anchorClicked.emit(QUrl("ms-settings:display"))
+        self.assertEqual(self.text(), text)
 
     def test_wipe_and_move(self):
+        self.o.move(self.o.screen().availableGeometry().left() + 100, self.o.y())
         x = self.o.x()
         self.key("move_left")
         self.assertEqual(self.o.x(), x - 60)
+        self.key("move_left")  # у края экрана окно останавливается
+        self.assertEqual(self.o.x(), x - 100)
         self.ask("секрет")
         self.key("wipe")
         self.assertFalse(self.o.isVisible())
-        self.assertEqual((self.c.turns, self.c.dialog, self.o.view.toPlainText()), ([], [], ""))
+        self.assertEqual((self.c.turns, self.c.dialog, self.text()), ([], [], ""))
 
 
 if __name__ == "__main__":

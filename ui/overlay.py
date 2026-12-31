@@ -1,32 +1,33 @@
-"""Оверлей: статус-бар, контекст, ответ, краткость и поле вопроса."""
+"""Окно сессии: разговор с моделью в большом или малом размере."""
 from __future__ import annotations
 
-import math
 import time
-from html import escape
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QCursor, QDesktopServices, QFont, QGuiApplication, QLinearGradient, QPainter, QPen,
+    QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen,
 )
 from PyQt6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-    QSlider, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+    QVBoxLayout, QWidget,
 )
 
 from core import winapi
 from core.config import APP_NAME, BREVITY
 from core.i18n import t
 from ui import theme
-from ui.markdown import MarkdownRenderer, code_blocks
+from ui.chat import COLUMN, PADDING, Chat, QuestionField, Welcome, tool
+from ui.markdown import code_blocks
 
 MIN_OPACITY, MAX_OPACITY = 15, 100
 MIN_WIDTH, MIN_LIMIT = 300, 160
-CONTEXT_CHARS = 200
+BIG_MIN = QSize(460, 360)
 
 
 class StatusBar(QFrame):
-    """Верхняя полоска, за которую перетаскивается окно."""
+    """Верхняя полоска, за которую перетаскивается окно. Двойной щелчок меняет размер."""
+
+    double_clicked = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -43,9 +44,13 @@ class StatusBar(QFrame):
     def mouseReleaseEvent(self, _event):
         self._offset = None
 
+    def mouseDoubleClickEvent(self, _event):
+        self._offset = None
+        self.double_clicked.emit()
+
 
 class ResizeGrip(QWidget):
-    """Уголок: задаёт ширину окна и предел, до которого оно растёт с ответом."""
+    """Уголок: размер большого окна, а у малого — ширина и предел роста."""
 
     dragged = pyqtSignal(QSize)
 
@@ -101,33 +106,6 @@ class ElidedLabel(QLabel):
         )
 
 
-def open_link(url: QUrl) -> None:
-    """Ссылки пишет модель, поэтому открываем только обычные веб-адреса."""
-    if url.scheme() in ("http", "https"):
-        QDesktopServices.openUrl(url)
-
-
-class AnswerView(QTextBrowser):
-    """Текст, который сообщает раскладке свою настоящую высоту."""
-
-    def __init__(self):
-        super().__init__()
-        # Иначе клик по относительной ссылке из ответа стирал бы сам ответ.
-        self.setOpenLinks(False)
-        self.anchorClicked.connect(open_link)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setMinimumHeight(24)
-
-    def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.window().wheelEvent(event)  # иначе Qt менял бы размер шрифта
-        else:
-            super().wheelEvent(event)
-
-    def sizeHint(self) -> QSize:
-        return QSize(200, math.ceil(self.document().size().height()) + 2)
-
-
 class Overlay(QWidget):
     asked = pyqtSignal(str)
     answer_heard_requested = pyqtSignal()
@@ -137,6 +115,12 @@ class Overlay(QWidget):
     click_through_requested = pyqtSignal()
     brevity_selected = pyqtSignal(str)
     opacity_requested = pyqtSignal(int)
+    screenshot_requested = pyqtSignal()
+    clipboard_requested = pyqtSignal()
+    stop_requested = pyqtSignal()
+    retry_requested = pyqtSignal()
+    copy_requested = pyqtSignal(str, str)
+    turn_reached = pyqtSignal(int)
 
     def __init__(self, ui: dict):
         super().__init__(
@@ -150,10 +134,10 @@ class Overlay(QWidget):
         self._glass = MAX_OPACITY
         self._limit = 440
         self._position = ""
-        self._answer = self._error = self._model = ""
+        self._model = ""
         self._busy = False
         self._fitting = False
-        self._renderer = MarkdownRenderer()
+        self._current = 0
         self.setWindowTitle(APP_NAME)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -161,7 +145,7 @@ class Overlay(QWidget):
         self._build()
         # Markdown перерисовывается не чаще ~15 раз в секунду, даже если текст идёт быстрее.
         self._render_timer = QTimer(self, singleShot=True, interval=65)
-        self._render_timer.timeout.connect(self._render)
+        self._render_timer.timeout.connect(self._render_last)
         self._notice_timer = QTimer(self, singleShot=True)
         self._notice_timer.timeout.connect(self._show_model)
         self._restore_geometry()
@@ -175,23 +159,28 @@ class Overlay(QWidget):
         root.setSpacing(0)
 
         # Статус-бар: звук, клики сквозь окно, модель, настройки, закрыть.
-        bar = StatusBar()
+        self.bar = bar = StatusBar()
+        bar.double_clicked.connect(self.toggle_size)
         row = QHBoxLayout(bar)
         row.setContentsMargins(6, 3, 5, 3)
         row.setSpacing(1)
-        self.dot = self._tool(self.listen_requested.emit)
-        self.pointer = self._tool(self.click_through_requested.emit)
+        self.dot = tool(self.listen_requested.emit)
+        self.pointer = tool(self.click_through_requested.emit)
         self.pointer.setToolTip(t("Клики сквозь окно. Вернуть можно только горячей клавишей"))
         self.model = ElidedLabel()
         self.model.setObjectName("model")
         # Подпись не перехватывает мышь, чтобы за неё тоже можно было тащить окно.
         self.model.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.glass = self._tool(self._toggle_glass, t("Прозрачность. Ещё можно Ctrl + колесо мыши"))
-        self.gear = self._tool(self.settings_requested.emit, t("Открыть {0}", APP_NAME))
-        self.cross = self._tool(self.hide, t("Скрыть"))
+        self.fresh = tool(self.clear_requested.emit, t("Начать разговор заново"))
+        self.size_button = tool(self.toggle_size)
+        self.glass = tool(self._toggle_glass, t("Прозрачность. Ещё можно Ctrl + колесо мыши"))
+        self.gear = tool(self.settings_requested.emit, t("Открыть {0}", APP_NAME))
+        self.cross = tool(self.hide, t("Скрыть"))
         for widget in (self.dot, self.pointer):
             row.addWidget(widget)
         row.addWidget(self.model, 1)
+        row.addWidget(self.fresh)
+        row.addWidget(self.size_button)
         row.addWidget(self.glass)
         row.addWidget(self.gear)
         row.addWidget(self.cross)
@@ -213,66 +202,63 @@ class Overlay(QWidget):
         self.glass_row.hide()
         root.addWidget(self.glass_row)
 
-        # Контекст: на что отвечаем. Ниже — сам ответ.
-        body = QVBoxLayout()
-        body.setContentsMargins(12, 2, 8, 6)
-        body.setSpacing(6)
-        self.context = QLabel(wordWrap=True, objectName="contextText")
-        self.context.setTextFormat(Qt.TextFormat.RichText)
-        self.context.hide()
-        self.rule = QFrame(objectName="rule")
-        self.rule.setFixedHeight(1)
-        self.rule.hide()
-        self.view = AnswerView()
-        self.view.hide()
+        # Лента разговора, под ней строка о том, что происходит прямо сейчас.
+        self.chat = Chat(Welcome([
+            ("camera", t("Вопрос по экрану"), self.screenshot_requested.emit),
+            ("dot", t("Слушать звук"), self.listen_requested.emit),
+            ("file", t("Разобрать буфер"), self.clipboard_requested.emit),
+        ]))
+        self.chat.copy_requested.connect(self.copy_requested)
+        self.chat.retry_requested.connect(self.retry_requested)
+        self.chat.turn_reached.connect(self._on_reached)
+        root.addWidget(self.chat, 1)
         self.live = ElidedLabel()
+        self.live.setContentsMargins(14, 0, 8, 4)
         self.live.hide()
-        body.addWidget(self.context)
-        body.addWidget(self.rule)
-        body.addWidget(self.view, 1)
-        body.addWidget(self.live)
-        root.addLayout(body, 1)
+        root.addWidget(self.live)
 
         # Низ исчезает целиком, когда клики проходят сквозь окно.
         self.bottom = QWidget()
-        column = QVBoxLayout(self.bottom)
-        column.setContentsMargins(8, 0, 4, 4)
-        column.setSpacing(5)
-        style_row = QHBoxLayout()
-        style_row.setSpacing(2)
+        around = QHBoxLayout(self.bottom)
+        around.setContentsMargins(8, 0, 2, 6)
+        around.setSpacing(0)
+        around.addStretch(1)
+        self.composer = QFrame(objectName="composer")
+        self.composer.setMaximumWidth(COLUMN + 2 * PADDING)
+        around.addWidget(self.composer, 100)
+        around.addStretch(1)
+        grip = ResizeGrip()
+        grip.dragged.connect(self._resize_by_grip)
+        around.addWidget(grip, 0, Qt.AlignmentFlag.AlignBottom)
+        column = QVBoxLayout(self.composer)
+        column.setContentsMargins(8, 6, 6, 6)
+        column.setSpacing(4)
+        self.input = QuestionField(t("Спросить…"))
+        self.input.submitted.connect(self._submit)
+        self.input.height_changed.connect(self._fit)
+        column.addWidget(self.input)
+        tools = QHBoxLayout()
+        tools.setSpacing(2)
+        self.camera = tool(self.screenshot_requested.emit, t("Вопрос по экрану"))
+        tools.addWidget(self.camera)
         self.styles = QButtonGroup(self)
         for number, (value, (title, _)) in enumerate(BREVITY.items()):
             button = QPushButton(t(title), checkable=True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _checked, v=value: self.brevity_selected.emit(v))
             self.styles.addButton(button, number)
-            style_row.addWidget(button)
+            tools.addWidget(button)
         # Что уйдёт вместе со следующим вопросом.
         self.attached = ElidedLabel()
         self.attached.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        style_row.addWidget(self.attached, 1)
-        self.trash = self._tool(self.clear_requested.emit, t("Начать разговор заново"))
-        style_row.addWidget(self.trash)
-        column.addLayout(style_row)
-        entry = QHBoxLayout()
-        entry.setSpacing(2)
-        self.input = QLineEdit(placeholderText=t("Спросить…"))
-        self.input.returnPressed.connect(self._submit)
-        grip = ResizeGrip()
-        grip.dragged.connect(self._resize_by_grip)
-        entry.addWidget(self.input, 1)
-        entry.addWidget(grip, 0, Qt.AlignmentFlag.AlignBottom)
-        column.addLayout(entry)
+        tools.addWidget(self.attached, 1)
+        self.send = tool(self._send_or_stop)
+        self.send.setObjectName("send")
+        self.send.setFixedSize(30, 28)
+        tools.addWidget(self.send)
+        column.addLayout(tools)
         root.addWidget(self.bottom)
         self._listening = False
-
-    @staticmethod
-    def _tool(slot, tip: str = "") -> QToolButton:
-        button = QToolButton(toolTip=tip)
-        button.setIconSize(QSize(16, 16))
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.clicked.connect(lambda _checked=False: slot())
-        return button
 
     def set_brevity(self, value: str) -> None:
         self.styles.button(list(BREVITY).index(value)).setChecked(True)
@@ -284,7 +270,6 @@ class Overlay(QWidget):
 
     def apply_ui(self) -> None:
         masked = self.ui["masked"]
-        self._renderer.masked = masked
         size = int(self.ui["font_size"])
         if masked:
             size = max(7, size - 3)
@@ -292,15 +277,14 @@ class Overlay(QWidget):
         font = QFont()
         font.setFamilies(theme.SANS)
         font.setPointSize(size)
-        self._renderer.code_size = max(7, size - 2)
-        document = self.view.document()
-        document.setDefaultFont(font)
-        document.setDocumentMargin(0)
-        document.setIndentWidth(20)
-        document.setDefaultStyleSheet(theme.answer_css(size, masked))
+        self.chat.renderer.masked = masked
+        self.chat.renderer.code_size = max(7, size - 2)
+        self.chat.set_look(font, theme.answer_css(size, masked), masked)
         self._paint_icons()
         self.set_opacity(self.ui["opacity"])
-        self._render()
+        self.input.fit()
+        self._fit()
+        self._keep_place()
 
     def _paint_icons(self) -> None:
         c = theme.COLOR
@@ -308,7 +292,16 @@ class Overlay(QWidget):
         self.glass.setIcon(theme.icon("opacity", idle))
         self.gear.setIcon(theme.icon("settings", idle))
         self.cross.setIcon(theme.icon("close", idle))
-        self.trash.setIcon(theme.icon("clear", idle))
+        self.fresh.setIcon(theme.icon("new", idle))
+        big = self.ui["expanded"]
+        self.size_button.setIcon(theme.icon("shrink" if big else "expand", idle))
+        self.size_button.setToolTip(t("Маленькое окно") if big else t("Большое окно"))
+        self.camera.setIcon(theme.icon("camera", idle))
+        self.chat.welcome.paint_icons(idle)
+        self.send.setIcon(theme.icon(
+            "stop" if self._busy else "send", idle if self.ui["masked"] else c["bg"], True
+        ))
+        self.send.setToolTip(t("Остановить ответ") if self._busy else t("Отправить"))
         self.dot.setIcon(
             theme.icon("dot", c["listening"] if self._listening else c["border-input"])
         )
@@ -399,60 +392,59 @@ class Overlay(QWidget):
 
     # --- содержимое --------------------------------------------------------
 
-    def show_turn(self, turn, position: str = "", busy: bool = False) -> None:
-        """Показывает пару «контекст — ответ»: новую или одну из прошлых."""
-        self._answer, self._error, self._busy = turn.answer, turn.error, busy
-        self._position = position
-        self._set_context(turn.kind, turn.shown)
-        if not self._notice_timer.isActive():
-            self._show_model()
-        self._render()
-        self.view.verticalScrollBar().setValue(0)
+    def reset(self) -> None:
+        """Новый разговор."""
+        self._current = 0
+        self._set_busy(False)
+        self._position = ""
+        self.chat.reset()
+        self._show_model()
+        self._fit()
 
-    def restart_answer(self) -> None:
-        """Отвечает другая модель: начатый текст убираем."""
-        self._answer = ""
-        self._render()
+    def add_turn(self, turn, follow: bool) -> None:
+        """Новый вопрос. follow — перейти к нему, иначе пользователь дочитывает старый ответ."""
+        self._set_busy(True)
+        self.chat.add(turn)
+        if follow:
+            self.go_to(len(self.chat.turns) - 1)
 
-    def code_blocks(self) -> list[str]:
-        return code_blocks(self._answer)
+    def remove_last(self) -> None:
+        self.chat.remove_last()
+        self._current = min(self._current, max(0, len(self.chat.turns) - 1))
 
-    def answer(self) -> str:
-        return self._answer
+    def go_to(self, index: int) -> None:
+        self._current = index
+        self._fit()
+        self._keep_place()
 
-    def _set_context(self, kind: str, text: str) -> None:
-        text = " ".join(text.split())
-        if len(text) > CONTEXT_CHARS:
-            # В речи важнее конец фразы, в набранном вопросе — начало.
-            text = (
-                "…" + text[-CONTEXT_CHARS:] if kind == "Услышано" else text[:CONTEXT_CHARS] + "…"
-            )
-        color = theme.COLOR["masked-text" if self.ui["masked"] else "accent"]
-        body = f"&nbsp; {escape(text)}" if text else ""
-        self.context.setText(f'<span style="color: {color};">{escape(t(kind))}</span>{body}')
-        self.context.setVisible(bool(kind))
-        self.rule.setVisible(bool(kind))
+    def _on_reached(self, index: int) -> None:
+        self._current = index
+        self.turn_reached.emit(index)
 
-    def append(self, text: str) -> None:
-        self._answer += text
+    def refresh_answer(self) -> None:
+        """Ответ дополнился. Рисуем не на каждое слово."""
         if not self._render_timer.isActive():
             self._render_timer.start()
 
     def end_answer(self) -> None:
-        self._busy = False
-        self._render()
+        self._set_busy(False)
+        self._render_last()
 
     def show_error(self, text: str) -> None:
-        self._error = text
-        self._busy = False
-        self._render()
+        """Ошибка, которая не относится к ответу модели."""
+        self.chat.show_note(text)
+        self._fit()
+        self.chat.to_end()
 
-    def show_text(self, markdown: str) -> None:
-        self._answer, self._error, self._busy = markdown, "", False
-        self._position = ""
-        self._set_context("", "")
-        self._show_model()
-        self._render()
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._paint_icons()
+
+    def current_answer(self) -> str:
+        return self.chat.turns[self._current].turn.answer if self.chat.turns else ""
+
+    def code_blocks(self) -> list[str]:
+        return code_blocks(self.current_answer())
 
     def set_live(self, text: str) -> None:
         """Строка о том, что происходит сейчас и ещё не попало в ответ."""
@@ -463,8 +455,7 @@ class Overlay(QWidget):
         self._fit()
 
     def scroll(self, direction: int) -> None:
-        bar = self.view.verticalScrollBar()
-        bar.setValue(bar.value() + direction * max(40, int(self.view.height() * 0.7)))
+        self.chat.page(direction)
 
     def nudge(self, dx: int, dy: int) -> None:
         """Сдвигает окно с клавиатуры, не выпуская его за край монитора."""
@@ -483,28 +474,28 @@ class Overlay(QWidget):
         self.activateWindow()
         self.input.setFocus()
 
-    def _render(self) -> None:
+    def _render_last(self) -> None:
         self._render_timer.stop()
+        if not self.chat.turns:
+            return
         started = time.perf_counter()
-        bar = self.view.verticalScrollBar()
-        position = bar.value()
-        html = self._renderer.render(self._answer)
-        if self._busy and not self._answer:
-            html = f'<p style="color: {theme.COLOR["text-muted"]};">{t("Думаю…")}</p>'
-        if self._error:
-            color = theme.COLOR["masked-text" if self.ui["masked"] else "danger"]
-            message = escape(self._error).replace("\n", "<br>")
-            html += f'<p style="color: {color};">{message}</p>'
-        self.view.setHtml(html)
-        self.view.setVisible(bool(html))
+        view = self.chat.turns[-1]
+        view.busy = self._busy
+        view.render()
+        self.chat.relayout()  # читают с начала, поэтому лента не прыгает вслед за текстом
         self._fit()
-        bar.setValue(position)  # читают с начала, поэтому текст не прыгает вслед за потоком
         # Длинный ответ рисуется дольше: обновляем реже, чтобы окно не подвисало.
         spent = int((time.perf_counter() - started) * 1000)
         self._render_timer.setInterval(max(65, min(1500, spent * 5)))
 
+    def _send_or_stop(self) -> None:
+        if self._busy:
+            self.stop_requested.emit()
+        else:
+            self._submit()
+
     def _submit(self) -> None:
-        text = self.input.text().strip()
+        text = self.input.toPlainText().strip()
         if text:
             self.input.clear()
             self.asked.emit(text)
@@ -514,17 +505,15 @@ class Overlay(QWidget):
     # --- размер и положение ------------------------------------------------
 
     def _fit(self) -> None:
-        """Подгоняет высоту под содержимое. Пока ответ идёт, окно только растёт."""
-        if self._fitting:
+        """Малое окно подгоняет высоту под текущий ответ. Пока ответ идёт, оно только растёт."""
+        if self._fitting or self.ui["expanded"]:
             return
         self._fitting = True
         try:
-            self.view.updateGeometry()
-            layout = self.layout()
-            layout.activate()
-            wanted = layout.sizeHint().height()
-            if layout.hasHeightForWidth():
-                wanted = layout.totalHeightForWidth(self.width())
+            wanted = 2 + self.bar.sizeHint().height() + self.chat.natural_height(self._current)
+            for part in (self.glass_row, self.live, self.bottom):
+                if not part.isHidden():
+                    wanted += part.sizeHint().height()
             if self._busy:
                 wanted = max(wanted, self.height())
             limit = self._limit
@@ -536,27 +525,59 @@ class Overlay(QWidget):
             self._fitting = False
 
     def _resize_by_grip(self, size: QSize) -> None:
+        if self.ui["expanded"]:
+            self.resize(size.expandedTo(BIG_MIN))
+            return
         self._limit = max(MIN_LIMIT, size.height())
         self.resize(max(MIN_WIDTH, size.width()), self.height())
         self._fit()
 
+    def toggle_size(self) -> None:
+        """Большое окно ↔ малое. У каждого своё место и размер."""
+        self.save_geometry()
+        self.ui["expanded"] = not self.ui["expanded"]
+        self._restore_geometry()
+        self._paint_icons()
+        self._fit()
+        self._keep_place()
+
+    def _keep_place(self) -> None:
+        """После смены размера или вида на экране остаётся тот же ответ."""
+        if self.chat.turns:
+            self.layout().activate()  # иначе лента ещё старой высоты
+            self.chat.relayout()
+            self.chat.go_to(self._current)
+
     def _restore_geometry(self) -> None:
-        """Сохраняются положение, ширина и предел высоты."""
-        saved = self.ui["geometry"]
-        if len(saved) == 4 and all(isinstance(v, int) for v in saved):
-            x, y, width, limit = saved
-            # Монитор могли отключить: статус-бар должен остаться доступным.
+        """Ставит окно на сохранённое место, если этот монитор ещё подключён."""
+        big = self.ui["expanded"]
+        saved = self.ui["big_geometry" if big else "geometry"]
+        if len(saved) == 4:
+            x, y, width, height = saved
+            # Статус-бар должен остаться доступным.
             bar = QRect(x, y, width, 28)
             if any(s.availableGeometry().intersects(bar) for s in QGuiApplication.screens()):
-                self._limit = max(MIN_LIMIT, limit)
-                self.setGeometry(x, y, max(MIN_WIDTH, width), 100)
+                if big:
+                    self.setGeometry(QRect(QPoint(x, y), QSize(width, height).expandedTo(BIG_MIN)))
+                else:
+                    self._limit = max(MIN_LIMIT, height)
+                    self.setGeometry(x, y, max(MIN_WIDTH, width), MIN_LIMIT)
                 return
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         area = screen.availableGeometry()
-        self.setGeometry(area.right() - 450, area.top() + 48, 420, 100)
+        if big:
+            size = QSize(min(1040, area.width() * 7 // 10), min(860, area.height() * 8 // 10))
+            place = QRect(QPoint(), size.expandedTo(BIG_MIN).boundedTo(area.size()))
+            place.moveCenter(area.center())
+            self.setGeometry(place)
+        else:
+            self.setGeometry(area.right() - 450, area.top() + 48, 420, MIN_LIMIT)
 
     def save_geometry(self) -> None:
-        self.ui["geometry"] = [self.x(), self.y(), self.width(), self._limit]
+        if self.ui["expanded"]:
+            self.ui["big_geometry"] = [self.x(), self.y(), self.width(), self.height()]
+        else:
+            self.ui["geometry"] = [self.x(), self.y(), self.width(), self._limit]
 
     def showEvent(self, event):
         super().showEvent(event)

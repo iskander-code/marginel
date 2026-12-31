@@ -131,6 +131,10 @@ class Turn:
     model: str = ""
     sent: float = field(default_factory=time.monotonic)
     wait: float = 0  # секунд до первых слов ответа
+    query: str = ""  # по каким словам искать в материалах
+
+    def info(self) -> str:
+        return f"{self.model}  ·  {t('{0} с', decimal(self.wait))}" if self.wait else self.model
 
 
 def text_part(text: str) -> dict:
@@ -207,6 +211,12 @@ class Controller(QObject):
         self.overlay.click_through_requested.connect(self.toggle_click_through)
         self.overlay.answer_heard_requested.connect(self.answer_heard_now)
         self.overlay.brevity_selected.connect(self.select_brevity)
+        self.overlay.screenshot_requested.connect(self.ask_screenshot)
+        self.overlay.clipboard_requested.connect(self.ask_clipboard)
+        self.overlay.stop_requested.connect(self.stop_answer)
+        self.overlay.retry_requested.connect(self.retry)
+        self.overlay.copy_requested.connect(self._copy)
+        self.overlay.turn_reached.connect(self._on_reached)
         self.overlay.set_brevity(self.config["brevity"])
         self.overlay.set_model(self.config.llm["model"])
 
@@ -558,6 +568,7 @@ class Controller(QObject):
         in_session = {
             "focus_input": self.overlay.focus_input,
             "click_through": self.toggle_click_through,
+            "expand": self.overlay.toggle_size,
             "previous": lambda: self.browse(-1),
             "next": lambda: self.browse(1),
             "scroll_up": lambda: self.overlay.scroll(-1),
@@ -608,7 +619,7 @@ class Controller(QObject):
         self.phrases.clear()
         self.unanswered.clear()
         self.overlay.set_live("")
-        self.overlay.show_text("")
+        self.overlay.reset()
         self._show_attached()
 
     def wipe(self) -> None:
@@ -619,10 +630,19 @@ class Controller(QObject):
     # --- прошлые ответы и копирование ----------------------------------------
 
     def _show_turn(self) -> None:
-        turn, total = self.turns[self.position], len(self.turns)
         self.copied = 0
-        live = bool(self.request) and self.position == total - 1
-        self.overlay.show_turn(turn, self._position_text(), live)
+        self.overlay.go_to(self.position)
+        self.overlay.set_position(self._position_text())
+
+    def _on_reached(self, index: int) -> None:
+        """Пользователь долистал до ответа колесом: клавиши продолжат отсюда."""
+        if index != self.position and index < len(self.turns):
+            self.position, self.copied = index, 0
+            self.overlay.set_position(self._position_text())
+
+    def _copy(self, text: str, message: str) -> None:
+        self.clipboard.setText(text)
+        self.overlay.notice(message)
 
     def _position_text(self) -> str:
         """Номер ответа и сколько его пришлось ждать."""
@@ -647,12 +667,10 @@ class Controller(QObject):
         if blocks:
             index = self.copied % len(blocks)
             self.copied += 1
-            self.clipboard.setText(blocks[index])
             which = t(" {0} из {1}", index + 1, len(blocks)) if len(blocks) > 1 else ""
-            self.overlay.notice(t("Код{0} скопирован", which))
-        elif self.overlay.answer():
-            self.clipboard.setText(self.overlay.answer())
-            self.overlay.notice(t("Ответ скопирован"))
+            self._copy(blocks[index], t("Код{0} скопирован", which))
+        elif self.overlay.current_answer():
+            self._copy(self.overlay.current_answer(), t("Ответ скопирован"))
 
     # --- вложения: снимки и буфер обмена ---------------------------------------
 
@@ -776,18 +794,23 @@ class Controller(QObject):
             content = content + [
                 {"type": "image_url", "image_url": {"url": url}} for url in self.shots
             ]
-            if kind != "Экран":
-                shown += f" · {plural(len(self.shots), 'снимок', 'снимка', 'снимков')}"
             self.shots = []
+        self._ask(Turn(kind, shown, question, content, query=query))
+
+    def _ask(self, turn: Turn) -> None:
+        self.llm.cancel()  # новый вопрос важнее недописанного ответа
+        self._close_unfinished()
         self.audio_pending = False
         self.unanswered.clear()
-        messages = self._messages(content, query)
+        messages = self._messages(turn.content, turn.query)
         routes = self.config.routes()
         # Новый ответ не отбирает экран, если пользователь перечитывает старый, а вопрос не его.
-        follow = kind != "Услышано" or self._on_latest()
-        self.turns.append(Turn(kind, shown, question, content, model=routes[0]["model"]))
+        follow = turn.kind != "Услышано" or self._on_latest()
+        turn.model = routes[0]["model"]
+        self.turns.append(turn)
         self._show_attached()
         self.request = self.llm.ask(routes, messages, *self._limits())
+        self.overlay.add_turn(turn, follow)
         if follow:
             self.position = len(self.turns) - 1
             self.overlay.set_model(routes[0]["model"])
@@ -826,8 +849,7 @@ class Controller(QObject):
             if not turn.answer:
                 turn.wait = time.monotonic() - turn.sent
             turn.answer += text
-            if self._on_latest():
-                self.overlay.append(text)
+            self.overlay.refresh_answer()
 
     def _on_rerouted(self, rid: int, model: str, reason: str) -> None:
         if rid != self.request:
@@ -835,18 +857,21 @@ class Controller(QObject):
         turn = self.turns[-1]
         turn.answer, turn.model = "", model
         self.overlay.set_model(model)
-        if self._on_latest():
-            self.overlay.restart_answer()
+        self.overlay.refresh_answer()
         self.overlay.notice(f"{model}: {reason}", 4000)
 
     def _on_finished(self, rid: int) -> None:
         if rid != self.request:
             return
+        self._complete()
+        self._answer_pending()
+
+    def _complete(self) -> None:
+        """Ответ готов или остановлен: запоминаем его для разговора и истории."""
         turn = self.turns[-1]
         self.request = 0
-        if self._on_latest():
-            self.overlay.end_answer()
-            self.overlay.set_position(self._position_text())
+        self.overlay.end_answer()
+        self.overlay.set_position(self._position_text())
         content = turn.content
         if turn.kind == "Услышано":
             content = [text_part(turn.question)]
@@ -859,15 +884,41 @@ class Controller(QObject):
             error = self.store.add(self.session, turn.kind, turn.question, turn.answer, turn.model)
             if error:
                 self.overlay.notice(error, 4000)
-        self._answer_pending()
+
+    def _close_unfinished(self) -> None:
+        """Прерванный ответ остаётся в ленте вместе с тем, что модель успела написать."""
+        if not self.request:
+            return
+        turn = self.turns[-1]
+        if turn.answer:
+            self._complete()
+        else:
+            self.request = 0
+            turn.error = t("Ответ остановлен.")
+            self.overlay.end_answer()
+
+    def stop_answer(self) -> None:
+        self.llm.cancel()
+        self.audio_pending = False
+        self._close_unfinished()
+
+    def retry(self) -> None:
+        """Спрашивает то же самое ещё раз вместо последнего ответа."""
+        if self.request or not self.turns:
+            return
+        turn = self.turns.pop()
+        self.overlay.remove_last()
+        if self.dialog and self.dialog[-1] == {"role": "assistant", "content": turn.answer}:
+            del self.dialog[-2:]
+        self.position = len(self.turns) - 1
+        self._ask(Turn(turn.kind, turn.shown, turn.question, turn.content, query=turn.query))
 
     def _on_failed(self, rid: int, text: str) -> None:
         if rid == self.request:
             self.request = 0
             self.audio_pending = False  # после ошибки (например, 429) не повторяем сразу
             self.turns[-1].error = text
-            if self._on_latest():
-                self.overlay.show_error(text)
+            self.overlay.end_answer()
 
     def _answer_pending(self) -> None:
         if self.audio_pending and self.phrases:

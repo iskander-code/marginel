@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pygments.styles.nord import NordStyle
 from pygments.token import Comment
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 
 COLOR = {
@@ -42,13 +42,30 @@ def overlay_qss(masked: bool, size: int) -> str:
     muted = c["masked-text"] if masked else c["text-muted"]
     field = "transparent" if masked else "rgba(255, 255, 255, 12)"
     line = "transparent" if masked else "rgba(255, 255, 255, 26)"
+    bubble = "transparent" if masked else c["accent-soft"]
+    send = "transparent" if masked else c["accent"]
+    send_hover = field if masked else c["accent-hover"]
     return f"""
     * {{ font-family: {FONTS}; }}
     QLabel {{ color: {muted}; font-size: 12px; background: transparent; }}
-    #contextText {{ color: {muted}; font-size: 13px; }}
-    #rule {{ background: {line}; }}
+    QScrollArea, #chatBody {{ background: transparent; border: none; }}
+    #bubble {{ color: {text}; background: {bubble}; border: 1px solid {line};
+               border-radius: 14px; padding: 7px 12px; font-size: {size}pt;
+               selection-background-color: {c["selection"]}; }}
+    #tag, #info {{ color: {muted}; font-size: 11px; }}
+    #info {{ padding-left: 4px; }}
+    #chatNote {{ color: {muted if masked else c["danger"]}; font-size: {size}pt; }}
+    #welcome {{ color: {text}; font-size: {size + 9}pt; font-weight: 600; }}
+    #composer {{ background: {field}; border: 1px solid {line}; border-radius: 14px; }}
     QToolButton {{ background: transparent; border: none; border-radius: 5px; padding: 3px; }}
     QToolButton:hover {{ background: rgba(255, 255, 255, 22); }}
+    #chip {{ color: {muted}; border: 1px solid {line}; border-radius: 10px;
+             padding: 7px 12px; font-size: 13px; }}
+    #chip:hover {{ color: {text}; background: rgba(255, 255, 255, 14); }}
+    #send {{ background: {send}; border-radius: 9px; }}
+    #send:hover {{ background: {send_hover}; }}
+    #down {{ background: {c["surface-hover"]}; border: 1px solid {c["border-strong"]};
+             border-radius: 16px; }}
     #model {{ color: {muted}; font-size: 12px; padding: 2px 5px; }}
     QTextBrowser {{ background: transparent; border: none; color: {text};
                     font-size: {size}pt;
@@ -58,10 +75,9 @@ def overlay_qss(masked: bool, size: int) -> str:
     QPushButton:hover {{ color: {text}; background: rgba(255, 255, 255, 14); }}
     QPushButton:checked {{ color: {muted if masked else c["accent"]}; background: {field};
                            border-color: {line}; }}
-    QLineEdit {{ background: {field}; border: 1px solid {line}; border-radius: 8px;
-                 color: {text}; padding: 6px 10px; font-size: 13px;
+    QPlainTextEdit {{ background: transparent; border: none; color: {text};
+                 font-size: {max(size, 10)}pt;
                  selection-background-color: {c["selection"]}; }}
-    QLineEdit:focus {{ border-color: {line if masked else c["accent"]}; }}
     QSlider {{ min-height: 20px; background: transparent; }}
     QSlider::groove:horizontal {{ height: 4px; border-radius: 2px;
                                   background: rgba(163, 168, 181, 90); }}
@@ -222,6 +238,35 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
         lines((4.3, 5), (5, 13), (11, 13), (11.7, 5))
         lines((3, 5), (13, 5))
         lines((6.5, 3), (9.5, 3))
+    elif name == "new":  # лист и карандаш
+        lines((8, 3), (3, 3), (3, 13), (13, 13), (13, 8))
+        lines((7, 9), (13, 3))
+    elif name == "expand":
+        lines((9, 3), (13, 3), (13, 7))
+        lines((13, 3), (9, 7))
+        lines((7, 13), (3, 13), (3, 9))
+        lines((3, 13), (7, 9))
+    elif name == "shrink":
+        lines((9, 3.5), (9, 7), (12.5, 7))
+        lines((9, 7), (13, 3))
+        lines((7, 12.5), (7, 9), (3.5, 9))
+        lines((7, 9), (3, 13))
+    elif name == "camera":
+        lines((2.5, 5), (5.2, 5), (6.3, 3.3), (9.7, 3.3), (10.8, 5), (13.5, 5), (13.5, 12.5),
+              (2.5, 12.5), (2.5, 5))
+        circle(8, 8.6, 2.2)
+    elif name == "send":
+        lines((8, 13), (8, 3.5))
+        lines((4, 7.5), (8, 3.5), (12, 7.5))
+    elif name == "stop":
+        p.setBrush(tint)
+        p.drawRoundedRect(QRectF(4.5, 4.5, 7, 7), 1, 1)
+    elif name == "copy":
+        p.drawRoundedRect(QRectF(5.5, 5.5, 7.5, 7.5), 1.5, 1.5)
+        lines((3.5, 10.3), (3, 10.3), (3, 3), (10.3, 3), (10.3, 3.5))
+    elif name == "retry":
+        p.drawArc(QRectF(3, 3, 10, 10), 40 * 16, 290 * 16)
+        lines((12.6, 2.2), (12, 5.2), (9.1, 4.6))
     elif name == "dot":
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(tint)

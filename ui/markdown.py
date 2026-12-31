@@ -9,6 +9,7 @@ from pygments.formatters import HtmlFormatter
 from pygments.lexers import TextLexer, get_lexer_by_name
 from pygments.util import ClassNotFound
 
+from core.i18n import t
 from ui import theme
 
 
@@ -25,6 +26,7 @@ class MarkdownRenderer:
     def __init__(self):
         self.masked = False
         self.code_size = 9
+        self.copy_links = False  # ссылка «Копировать» над каждым блоком кода
         self.code_background = theme.COLOR["surface"]
         self._cache: dict[tuple, str] = {}
         self._formatter = HtmlFormatter(style=theme.CodeStyle, noclasses=True, nowrap=True)
@@ -47,7 +49,18 @@ class MarkdownRenderer:
             if len(self._cache) > 200:
                 self._cache.clear()
             self._cache[key] = self._code_html(token)
-        return self._cache[key]
+        html = self._cache[key]
+        if not self.copy_links:
+            return html
+        number = sum(x.type in ("fence", "code_block") for x in tokens[:index])
+        name = escape(token.info.split()[0]) if token.info.split() else ""
+        color = theme.COLOR["masked-text" if self.masked else "text-muted"]
+        size = max(7, self.code_size - 1)
+        link = (
+            f'<p align="right" style="margin: 0; font-size: {size}pt; color: {color};">{name} &nbsp;'
+            f'<a href="copy:{number}" style="color: {color};">{t("Копировать")}</a></p>'
+        )
+        return html.replace("<!--copy-->", link, 1)
 
     def _code_html(self, token) -> str:
         words = token.info.split()
@@ -62,7 +75,7 @@ class MarkdownRenderer:
             background = f' bgcolor="{self.code_background}"'
         return (
             f'<table width="100%" cellpadding="8" cellspacing="0"{background} '
-            f'style="margin-top: 2px; margin-bottom: 8px;"><tr><td>'
+            f'style="margin-top: 2px; margin-bottom: 8px;"><tr><td><!--copy-->'
             f'<pre style="white-space: pre-wrap; margin: 0; font-family: {theme.MONO}; '
             f'font-size: {self.code_size}pt;">'
             f"{code.rstrip()}</pre></td></tr></table>"

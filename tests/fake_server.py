@@ -76,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
                 line = json.dumps({"choices": [{"delta": {"content": text}}]}, ensure_ascii=False)
                 self.wfile.write(f"data: {line}\n\n".encode())
                 self.wfile.flush()
-                time.sleep(0.03)
+                time.sleep(0.4 if model == "slow" else 0.03)
             if model == "miderr":
                 self.wfile.write(b'data: {"error":{"message":"boom"}}\n\n')
                 return None

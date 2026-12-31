@@ -16,7 +16,7 @@ from core.history import HistoryStore, search_text, title, to_markdown, when
 from core.i18n import t
 from ui import theme
 from ui.markdown import MarkdownRenderer
-from ui.overlay import open_link
+from ui.chat import open_link
 from ui.widgets import Button, Card, ConfirmButton, label
 
 

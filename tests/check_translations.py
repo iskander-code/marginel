@@ -26,7 +26,7 @@ def keys() -> list[str]:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("t", "plural"):
                 texts = [a.value for a in node.args if isinstance(a, ast.Constant)]
-                found.update(dict.fromkeys(x for x in texts if isinstance(x, str)))
+                found.update(dict.fromkeys(x for x in texts if isinstance(x, str) and x))
     return list(found)
 
 

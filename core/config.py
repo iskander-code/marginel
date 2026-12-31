@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -137,7 +137,9 @@ DEFAULTS: dict = {
         "font_size": 11,
         "masked": False,
         "hide_from_capture": True,
-        "geometry": [],
+        "expanded": True,  # большое окно сессии или малое
+        "geometry": [],  # малое: x, y, ширина, предел высоты
+        "big_geometry": [],
     },
     "hotkeys": {
         "toggle": "Ctrl+\\",
@@ -147,6 +149,7 @@ DEFAULTS: dict = {
         "focus_input": "Ctrl+Alt+A",
         "listen": "Ctrl+Shift+L",
         "click_through": "Ctrl+Shift+C",
+        "expand": "Ctrl+Alt+Enter",
         "previous": "Ctrl+Alt+Left",
         "next": "Ctrl+Alt+Right",
         "scroll_up": "Ctrl+Alt+PageUp",
@@ -314,9 +317,9 @@ class Config:
         for name, allowed in (("mode", ("cloud", "local")), ("source", ("system", "mic", "both"))):
             if data["audio"][name] not in allowed:
                 data["audio"][name] = DEFAULTS["audio"][name]
-        box = data["ui"]["geometry"]
-        if not all(type(v) is int and abs(v) < 100_000 for v in box):
-            data["ui"]["geometry"] = []
+        for name in ("geometry", "big_geometry"):
+            if not all(type(v) is int and abs(v) < 100_000 for v in data["ui"][name]):
+                data["ui"][name] = []
 
     def save(self) -> str:
         """Атомарно сохраняет настройки. Возвращает текст ошибки или пустую строку."""
