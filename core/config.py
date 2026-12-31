@@ -5,13 +5,33 @@ import copy
 import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from PyQt6.QtCore import QStandardPaths
+
+from core import i18n
+from core.i18n import t
+
 APP_NAME = "Marginel"
+APP_VERSION = "1.0.0"
 APP_DIR = Path(__file__).resolve().parent.parent
-CONFIG_PATH = APP_DIR / "config.json"
+FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
+
+
+def _data_dir() -> Path:
+    """Где лежат настройки и история. У установленной программы — в профиле пользователя."""
+    if not FROZEN:
+        return APP_DIR
+    folder = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+DATA_DIR = _data_dir()
+CONFIG_PATH = DATA_DIR / "config.json"
 MAX_FALLBACKS = 2
 
 # Только адреса сервисов. Модели намеренно не прописаны: их выбирает пользователь.
@@ -111,6 +131,7 @@ DEFAULTS: dict = {
         "max_side": 1920,
     },
     "ui": {
+        "language": "",  # интерфейс: ru | kk | en, пусто — язык Windows
         "opacity": 90,
         "font_size": 11,
         "masked": False,
@@ -190,6 +211,7 @@ class Config:
         self.load_error = ""
         self._protected = False  # True: файл не прочитан, перезаписывать его нельзя
         self.load()
+        i18n.use(self.data["ui"]["language"])
 
     def load(self) -> None:
         text = self._read()
@@ -198,7 +220,7 @@ class Config:
         try:
             raw = json.loads(text)
             if not isinstance(raw, dict):
-                raise ValueError("ожидался объект JSON")
+                raise ValueError(t("ожидался объект JSON"))
         except ValueError as exc:
             self._set_aside(exc)
             return
@@ -225,8 +247,9 @@ class Config:
                 time.sleep(0.15 * (attempt + 1))
         self._protected = True
         self.load_error = (
-            f"config.json сейчас занят другой программой ({error}). Взяты настройки по умолчанию, "
-            "и сохраняться они не будут, чтобы не стереть ваши ключи. Перезапустите приложение."
+            t("config.json сейчас занят другой программой ({0}). Взяты настройки по "
+              "умолчанию, и сохраняться они не будут, чтобы не стереть ваши ключи. "
+              "Перезапустите приложение.", error)
         )
         return None
 
@@ -238,11 +261,11 @@ class Config:
             backup = self.path.with_name(f"config.broken-{number}.json")
         try:
             os.replace(self.path, backup)
-            where = f"старый файл сохранён как {backup.name}"
+            where = t("старый файл сохранён как {0}", backup.name)
         except OSError:
             self._protected = True
-            where = "новые настройки сохраняться не будут, чтобы не стереть старый файл"
-        self.load_error = f"config.json не прочитан ({exc}). Взяты настройки по умолчанию, {where}."
+            where = t("новые настройки сохраняться не будут, чтобы не стереть старый файл")
+        self.load_error = t("config.json не прочитан ({0}). Взяты настройки по умолчанию, {1}.", exc, where)
 
     def _upgrade(self, raw: dict) -> None:
         """Переход со старых версий: меняем только то, что пользователь не трогал сам."""
@@ -313,7 +336,7 @@ class Config:
                         raise
                     time.sleep(0.05)
         except OSError as exc:
-            return f"Не удалось сохранить config.json: {exc}"
+            return t("Не удалось сохранить config.json: {0}", exc)
         return ""
 
     def __getitem__(self, key: str):
@@ -345,16 +368,19 @@ class Config:
             return ""  # ответит резервная модель
         name = self.data["provider"]
         if not self.llm["base_url"].strip():
-            return f"{name}: не указан Base URL"
+            return t("{0}: не указан Base URL", name)
         if not self.llm["api_key"] and not is_local(self.llm["base_url"]):
-            return f"{name}: ключ не добавлен"
+            return t("{0}: ключ не добавлен", name)
         if not self.llm["model"].strip():
-            return f"{name}: не выбрана модель"
+            return t("{0}: не выбрана модель", name)
         return ""
 
     def full_prompt(self) -> str:
         code = self.data["audio"]["language"].strip()
-        language = f"Отвечай на языке: {LANGUAGES.get(code, code)}." if code else ""
+        language = f"Отвечай на языке: {LANGUAGES.get(code, code)}."
+        if not code:  # снимок экрана приходит без вопроса, и язык по нему не понять
+            own = i18n.UI_LANGUAGES[i18n.current()]
+            language = f"Если язык вопроса неясен, отвечай на языке: {own}."
         parts = (
             BASE_PROMPT,
             self.data["system_prompt"].strip(),
@@ -376,4 +402,10 @@ class Config:
 
     def export_dir(self) -> Path:
         folder = self.data["export_dir"].strip()
-        return Path(folder) if folder else self.path.parent / "exports"
+        if folder:
+            return Path(folder)
+        if FROZEN:  # в профиле программы файлы никто не найдёт
+            return Path(QStandardPaths.writableLocation(
+                QStandardPaths.StandardLocation.DocumentsLocation
+            )) / APP_NAME
+        return self.path.parent / "exports"

@@ -14,6 +14,7 @@ import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core import winapi
+from core.i18n import t
 from core.llm_client import describe_error, transcribe
 
 log = logging.getLogger("overlay")
@@ -143,8 +144,8 @@ class AudioListener(QThread):
         try:
             if self._cfg["mode"] == "local" and not local_whisper_available():
                 self.failed.emit(
-                    "Не установлен faster-whisper. Выполните `pip install faster-whisper` "
-                    "или выберите облачное распознавание."
+                    t("Распознавание на компьютере недоступно: нет faster-whisper. "
+                    "Выберите облачное распознавание.")
                 )
                 return
             # Распознавание идёт отдельно, чтобы не пропускать звук во время запроса.
@@ -161,10 +162,10 @@ class AudioListener(QThread):
                         raise
                     log.warning("Звук недоступен: %s", exc)
                     self.listening.emit(False)
-                    self.status.emit("Звук пропал, жду устройство…")
+                    self.status.emit(t("Звук пропал, жду устройство…"))
                     self._stop.wait(1.5)
         except Exception as exc:
-            self.failed.emit(f"Захват звука остановлен: {exc}")
+            self.failed.emit(t("Захват звука остановлен: {0}", exc))
         finally:
             self._stop.set()
             self.listening.emit(False)
@@ -222,7 +223,7 @@ class AudioListener(QThread):
                     checked = now
                     alive = all(stream.is_active() for stream, _, _ in streams.values())
                     if not alive or self._signature() != signature:
-                        self.status.emit("Устройство звука сменилось, переключаюсь…")
+                        self.status.emit(t("Устройство звука сменилось, переключаюсь…"))
                         return
         finally:
             with _portaudio:
@@ -241,8 +242,8 @@ class AudioListener(QThread):
             else:
                 device = self._find_device(audio) or audio.get_default_wasapi_loopback()
         except (OSError, LookupError):
-            what = "микрофон" if source == "mic" else "устройство вывода WASAPI"
-            raise RuntimeError(f"не найдено {what}.") from None
+            what = t("микрофон") if source == "mic" else t("устройство вывода WASAPI")
+            raise RuntimeError(t("не найдено {0}.", what)) from None
         rate, channels = int(device["defaultSampleRate"]), int(device["maxInputChannels"])
 
         def on_audio(data, _count, _time, _status):
@@ -259,7 +260,7 @@ class AudioListener(QThread):
                 stream_callback=on_audio,
             )
         except OSError as exc:
-            hint = " Проверьте доступ к микрофону в параметрах Windows." if source == "mic" else ""
+            hint = t(" Проверьте доступ к микрофону в параметрах Windows.") if source == "mic" else ""
             raise RuntimeError(f"{exc}.{hint}") from None
         return stream, channels, rate
 
@@ -276,7 +277,7 @@ class AudioListener(QThread):
         for device in audio.get_loopback_device_info_generator():
             if device["name"] == name:
                 return device
-        self.status.emit("Выбранное устройство не найдено, слушаю основное")
+        self.status.emit(t("Выбранное устройство не найдено, слушаю основное"))
         return None
 
     def _enqueue(self, item: tuple[str, np.ndarray]) -> None:
@@ -295,11 +296,11 @@ class AudioListener(QThread):
                 except queue.Empty:
                     continue
                 try:
-                    self.status.emit("Распознаю…")
+                    self.status.emit(t("Распознаю…"))
                     text = self._recognize(samples)
                 except Exception as exc:
                     if not self._stop.is_set():
-                        self.failed.emit(f"Распознавание речи: {describe_error(exc)}")
+                        self.failed.emit(t("Распознавание речи: {0}", describe_error(exc)))
                     continue
                 if self._stop.is_set():
                     return
@@ -318,7 +319,7 @@ class AudioListener(QThread):
         global _local_model, _local_name
         with _local_lock:
             if _local_model is None or _local_name != cfg["local_model"]:
-                self.status.emit("Загружаю локальную модель…")
+                self.status.emit(t("Загружаю локальную модель…"))
                 from faster_whisper import WhisperModel
 
                 _local_model = WhisperModel(cfg["local_model"], device="cpu", compute_type="int8")

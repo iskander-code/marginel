@@ -155,3 +155,13 @@ def default_audio_id(capture: bool = False) -> str:
             _method(device, 2)()
     finally:
         _method(enumerator, 2)()
+
+
+def message(title: str, text: str) -> None:
+    """Обычное окно Windows: нужно, когда своё ещё не открыто."""
+    ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
+
+
+def mark_running(name: str) -> None:
+    """Именованный мьютекс живёт до выхода из процесса."""
+    ctypes.windll.kernel32.CreateMutexW(None, False, name)

@@ -23,6 +23,7 @@ ch.HistoryStore.__init__.__defaults__ = (DIR / "history",)
 for number, action in enumerate(cc.DEFAULTS["hotkeys"]):  # не мешаем обычным сочетаниям
     group = "Ctrl+Alt+Shift+F" if number < 12 else "Ctrl+Shift+F"
     cc.DEFAULTS["hotkeys"][action] = f"{group}{number % 12 + 1}"
+cc.DEFAULTS["ui"]["language"] = "ru"
 cc.DEFAULTS["provider"] = "Custom"
 cc.DEFAULTS["providers"]["Custom"] = {"base_url": fake.URL, "api_key": "good", "model": "a-model"}
 cc.DEFAULTS["providers"]["Groq"] = {"base_url": fake.URL, "api_key": "good", "model": ""}
@@ -270,6 +271,19 @@ class AppTest(unittest.TestCase):
         self.assertTrue(winapi.is_click_through(mine))
         self.key("focus_input")
         self.assertFalse(winapi.is_click_through(mine))
+
+    def test_language_switch_restarts_the_app(self):
+        box, quits = self.c.launcher.customize.ui_language, []
+        self.c._relaunch = lambda: quits.append(1)
+        self.addCleanup(self.c.__dict__.pop, "_relaunch")
+        box.setCurrentIndex(box.findData("kk"))
+        self.c.launcher.customize.flush()
+        self.assertEqual((self.c.config["ui"]["language"], quits), ("kk", []))  # сессия не рвётся
+        self.assertIn("перезапуска", self.c.launcher.notice.text())
+        self.c.end_session()
+        box.setCurrentIndex(box.findData("ru"))
+        self.c.launcher.customize.flush()
+        self.assertEqual((self.c.config["ui"]["language"], quits), ("ru", [1]))
 
     def test_opacity_works_when_masked(self):
         def alpha():

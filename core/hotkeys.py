@@ -7,6 +7,8 @@ from ctypes import wintypes
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from core.i18n import t
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
@@ -50,9 +52,9 @@ def parse_hotkey(text: str) -> tuple[int, int]:
         elif len(part) == 1 and part.isascii() and part.isalnum():
             vk = ord(part.upper())
         else:
-            raise ValueError(f"неизвестная клавиша «{part}»")
+            raise ValueError(t("неизвестная клавиша «{0}»", part))
     if not mods or not vk:
-        raise ValueError("нужны модификатор и клавиша")
+        raise ValueError(t("нужны модификатор и клавиша"))
     return mods, vk
 
 
@@ -96,11 +98,11 @@ class HotkeyManager(QObject):
             if user32.RegisterHotKey(None, number, mods, vk):
                 actions[number] = action
             else:
-                errors.append(f"{combo}: занята другой программой")
+                errors.append(t("{0}: занята другой программой", combo))
         self._ready.set()
         try:
             if errors:
-                self.problem.emit("Не работают горячие клавиши:\n\n- " + "\n- ".join(errors))
+                self.problem.emit(t("Не работают горячие клавиши:\n\n- ") + "\n- ".join(errors))
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == WM_HOTKEY and msg.wParam in actions:
                     self.pressed.emit(actions[msg.wParam])

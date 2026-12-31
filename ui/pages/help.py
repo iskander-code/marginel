@@ -6,16 +6,17 @@ from PyQt6.QtWidgets import QGridLayout, QLabel
 
 from core import winapi
 from core.config import APP_NAME, Config
+from core.i18n import t
 from ui.pages.customize import HOTKEY_TITLES
 from ui.widgets import Button, Card, Page, label, pretty
 
 
 class HelpPage(Page):
     def __init__(self, config: Config):
-        super().__init__("Помощь")
+        super().__init__(t("Помощь"))
         self.config = config
 
-        keys = Card("Горячие клавиши", "Работают в любой программе. Меняются в настройке.")
+        keys = Card(t("Горячие клавиши"), t("Работают в любой программе. Меняются в настройке."))
         self._keys = QGridLayout()
         self._keys.setHorizontalSpacing(14)
         self._keys.setVerticalSpacing(9)
@@ -24,22 +25,22 @@ class HelpPage(Page):
         keys.column.addLayout(self._keys)
         self.body.addWidget(keys)
 
-        flow = Card("Приёмы")
+        flow = Card(t("Приёмы"))
         self._flow = label("", "muted", True)
         flow.column.addWidget(self._flow)
         self.body.addWidget(flow)
 
-        through = Card("Клики сквозь окно")
+        through = Card(t("Клики сквозь окно"))
         self._through = label("", "muted", True)
         through.column.addWidget(self._through)
         self.body.addWidget(through)
 
         hidden = Card(
-            "Проверка невидимости",
-            "Снимок ниже делается так же, как запись экрана. Этого окна на нём быть не должно. "
-            "Снимок остаётся в памяти и никуда не отправляется.",
+            t("Проверка невидимости"),
+            t("Снимок ниже делается так же, как запись экрана. Этого окна на нём быть не должно. "
+            "Снимок остаётся в памяти и никуда не отправляется."),
         )
-        self.check = Button("Проверить")
+        self.check = Button(t("Проверить"))
         self.check.clicked.connect(self._check)
         self.result = label("", "", True)
         self.preview = QLabel(objectName="preview")
@@ -51,8 +52,8 @@ class HelpPage(Page):
         hidden.column.addWidget(self.preview)
         hidden.column.addWidget(
             label(
-                "Значок в трее и процесс в диспетчере задач остаются видимыми. Перед важным "
-                "звонком проверьте показ экрана в самой программе: защиту учитывают не все.",
+                t("Значок в трее и процесс в диспетчере задач остаются видимыми. Перед важным "
+                "звонком проверьте показ экрана в самой программе: защиту учитывают не все."),
                 "muted", True,
             )
         )
@@ -64,6 +65,7 @@ class HelpPage(Page):
             self._keys.takeAt(0).widget().setParent(None)
         half = (len(HOTKEY_TITLES) + 1) // 2
         for index, (action, title) in enumerate(HOTKEY_TITLES.items()):
+            title = t(title)
             row, column = index % half, index // half * 2
             key = label(pretty(self.config["hotkeys"][action]), "key")
             key.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -71,19 +73,17 @@ class HelpPage(Page):
             self._keys.addWidget(label(title), row, column + 1)
         key = pretty(self.config["hotkeys"]["click_through"])
         self._through.setText(
-            f"{key} включает и выключает режим. Мышь работает с программой под окном, "
-            "поле ввода прячется, а указатель вверху окна загорается. "
-            "Выключить режим можно и в меню значка в трее."
+            t("{0} включает и выключает режим. Мышь работает с программой под окном, "
+              "поле ввода прячется, а указатель вверху окна загорается. Выключить "
+              "режим можно и в меню значка в трее.", key)
         )
         keys = {name: pretty(combo) for name, combo in self.config["hotkeys"].items()}
         self._flow.setText(
-            f"Условие не помещается на экран: {keys['add_screenshot']} добавляет снимок (до трёх), "
-            f"затем {keys['screenshot']} снимает последний и отправляет все вместе.\n\n"
-            f"Скопированный текст: {keys['ask_clipboard']} отправит его на разбор. До нажатия он "
-            "никуда не уходит.\n\n"
-            f"Без мыши: {keys['focus_input']} — напечатать вопрос, {keys['previous']} и "
-            f"{keys['next']} — прошлые ответы, {keys['copy_code']} — скопировать код; "
-            "повторное нажатие берёт следующий блок."
+            t("Условие не помещается на экран: {0} добавляет снимок (до трёх), затем "
+              "{1} снимает последний и отправляет все вместе.\n\nСкопированный текст: "
+              "{2} отправит его на разбор. До нажатия он никуда не уходит.\n\nБез "
+              "мыши: {3} — напечатать вопрос, {4} и {5} — прошлые ответы, {6} — "
+              "скопировать код; повторное нажатие берёт следующий блок.", keys['add_screenshot'], keys['screenshot'], keys['ask_clipboard'], keys['focus_input'], keys['previous'], keys['next'], keys['copy_code'])
         )
 
     def _check(self) -> None:
@@ -91,7 +91,7 @@ class HelpPage(Page):
         protected = winapi.is_capture_hidden(int(window.winId()))
         shot = window.screen().grabWindow(0)
         if shot.isNull():
-            self.result.setText("Снимок сделать не удалось.")
+            self.result.setText(t("Снимок сделать не удалось."))
             return
         size = self.preview.contentsRect().size()
         self.preview.setPixmap(
@@ -102,10 +102,10 @@ class HelpPage(Page):
         )
         self.preview.show()
         self.result.setText(
-            f"Windows скрывает окна {APP_NAME}. На снимке видно то, что под ними."
+            t("Windows скрывает окна {0}. На снимке видно то, что под ними.", APP_NAME)
             if protected
-            else "Защита выключена или не сработала: окно видно в записи. "
-            "Проверьте переключатель в настройке, раздел «Окно»."
+            else t("Защита выключена или не сработала: окно видно в записи. "
+            "Проверьте переключатель в настройке, раздел «Окно».")
         )
         QTimer.singleShot(0, lambda: self.ensureWidgetVisible(self.preview, 0, 40))
 

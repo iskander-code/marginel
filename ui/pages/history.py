@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.history import HistoryStore, search_text, title, to_markdown, when
+from core.i18n import t
 from ui import theme
 from ui.markdown import MarkdownRenderer
 from ui.overlay import open_link
@@ -41,8 +42,8 @@ class HistoryPage(QWidget):
         root.setContentsMargins(32, 6, 32, 28)
         root.setSpacing(14)
         top = QHBoxLayout()
-        top.addWidget(label("История", "h1"), 1)
-        self.search = QLineEdit(placeholderText="Найти в вопросах и ответах")
+        top.addWidget(label(t("История"), "h1"), 1)
+        self.search = QLineEdit(placeholderText=t("Найти в вопросах и ответах"))
         self.search.setClearButtonEnabled(True)
         self.search.setFixedWidth(260)
         self.search.textChanged.connect(self._typing.start)
@@ -67,7 +68,7 @@ class HistoryPage(QWidget):
         self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.list.currentRowChanged.connect(self._show)
         left.addWidget(self.list, 1)
-        self.wipe = ConfirmButton("Удалить всю историю", "Удалить без возврата?")
+        self.wipe = ConfirmButton(t("Удалить всю историю"), t("Удалить без возврата?"))
         self.wipe.confirmed.connect(self._clear)
         left.addWidget(self.wipe)
         columns.addLayout(left)
@@ -85,9 +86,9 @@ class HistoryPage(QWidget):
         self.view.document().setDefaultStyleSheet(theme.answer_css(10, False))
         card.column.addWidget(self.view, 1)
         actions = QHBoxLayout()
-        self.export = Button("Экспорт в Markdown")
+        self.export = Button(t("Экспорт в Markdown"))
         self.export.clicked.connect(self._export)
-        self.remove = ConfirmButton("Удалить", "Точно удалить?")
+        self.remove = ConfirmButton(t("Удалить"), t("Точно удалить?"))
         self.remove.confirmed.connect(self._delete)
         actions.addWidget(self.export)
         actions.addStretch(1)
@@ -105,7 +106,7 @@ class HistoryPage(QWidget):
         self._reading += 1
         number = self._reading
         if not self._all:
-            self.empty.setText("Загружаю…")
+            self.empty.setText(t("Загружаю…"))
             self.stack.setCurrentIndex(0)
 
         def work():
@@ -136,9 +137,9 @@ class HistoryPage(QWidget):
         if not self._sessions:
             self._current = None
             self.empty.setText(
-                "Ничего не найдено. Попробуйте другие слова."
+                t("Ничего не найдено. Попробуйте другие слова.")
                 if self._all
-                else "Здесь появятся ответы ваших сессий."
+                else t("Здесь появятся ответы ваших сессий.")
             )
             self.stack.setCurrentIndex(0)
             return
@@ -164,9 +165,9 @@ class HistoryPage(QWidget):
         muted = theme.COLOR["text-muted"]
         parts = [f'<p style="color: {muted};">{escape(session["model"])}</p>']
         if session["summary"]:
-            parts.append(f"<p><strong>Итог</strong></p>{self._renderer.render(session['summary'])}")
+            parts.append(f"<p><strong>{t('Итог')}</strong></p>{self._renderer.render(session['summary'])}")
         for item in session["items"]:
-            meta = f"{item['time'][11:16]} · {item['kind']}"
+            meta = f"{item['time'][11:16]} · {t(item['kind'])}"
             if item["model"] and item["model"] != session["model"]:
                 meta += f" · {item['model']}"
             question = escape(item["question"]).replace("\n", "<br>")
@@ -176,9 +177,9 @@ class HistoryPage(QWidget):
                 f"<p><strong>{question}</strong></p>{self._renderer.render(item['answer'])}"
             )
         if session["transcript"]:
-            parts.append('<p style="margin-top: 10px;"><strong>Расшифровка</strong></p>')
+            parts.append(f'<p style="margin-top: 10px;"><strong>{t("Расшифровка")}</strong></p>')
             parts += [
-                f'<p><span style="color: {muted};">{row["time"][11:16]} {escape(row["speaker"])}:'
+                f'<p><span style="color: {muted};">{row["time"][11:16]} {escape(t(row["speaker"]))}:'
                 f'</span> {escape(row["text"])}</p>'
                 for row in session["transcript"]
             ]
@@ -189,7 +190,7 @@ class HistoryPage(QWidget):
             return
         # Диалог рисует Qt, а не Windows: системный попал бы в запись экрана.
         path, _ = QFileDialog.getSaveFileName(
-            self, "Экспорт сессии", str(Path.home() / f"session-{self._current['id']}.md"),
+            self, t("Экспорт сессии"), str(Path.home() / f"session-{self._current['id']}.md"),
             "Markdown (*.md)", options=QFileDialog.Option.DontUseNativeDialog,
         )
         if path:
@@ -198,9 +199,9 @@ class HistoryPage(QWidget):
     def export_to(self, path: str) -> None:
         try:
             Path(path).write_text(to_markdown(self._current), encoding="utf-8")
-            self.message.emit(f"Сохранено: {path}")
+            self.message.emit(t("Сохранено: {0}", path))
         except OSError as exc:
-            self.message.emit(f"Не удалось сохранить файл: {exc}")
+            self.message.emit(t("Не удалось сохранить файл: {0}", exc))
 
     def _delete(self) -> None:
         if self._current:
@@ -213,6 +214,6 @@ class HistoryPage(QWidget):
         try:
             action()
         except OSError as exc:
-            self.message.emit(f"Не удалось удалить: {exc}")
+            self.message.emit(t("Не удалось удалить: {0}", exc))
         self._current = None
         self.reload()

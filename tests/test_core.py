@@ -14,12 +14,14 @@ sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
 import fake_server as fake
 from PyQt6.QtCore import QCoreApplication
 
-from core import history, knowledge, llm_client
-from core.config import BASE_PROMPT, THINKING, Config
+from core import history, i18n, knowledge, llm_client
+from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
 from core.llm_client import ApiError, LLMClient, fetch_models
 
 app = QCoreApplication([])
+DEFAULTS["ui"]["language"] = "ru"
+i18n.use("ru")
 
 
 def pdf(text: str) -> bytes:
@@ -255,6 +257,35 @@ class HistoryTest(Files):
         text = history.export(session, self.dir / "нет" / "папки").read_text(encoding="utf-8")
         self.assertIn("## Итог", text)
         self.assertIn("**Собеседник:** Расскажите", text)
+
+
+class LanguageTest(Files):
+    def tearDown(self):
+        i18n.use("ru")
+
+    def test_every_text_is_translated(self):
+        from check_translations import problems
+
+        self.assertEqual(problems(), [])
+
+    def test_forms_and_config(self):
+        for code, texts in (("ru", ["1 файл", "3 файла", "21 файл"]),
+                            ("en", ["1 file", "3 files", "21 files"]),
+                            ("kk", ["1 файл", "3 файл", "21 файл"])):
+            (self.dir / "config.json").write_text(json.dumps({"ui": {"language": code}}))
+            config = Config(self.dir / "config.json")
+            self.assertEqual([i18n.plural(n, "файл", "файла", "файлов") for n in (1, 3, 21)], texts)
+            self.assertIn(i18n.UI_LANGUAGES[code], config.full_prompt())
+        self.assertIn("Кілт қабылданбады", self.error_in_kazakh())
+
+    @staticmethod
+    def error_in_kazakh() -> str:
+        i18n.use("kk")
+        try:
+            fetch_models(fake.URL, "bad")
+        except ApiError as exc:
+            return str(exc)
+        return ""
 
 
 class HotkeyTest(unittest.TestCase):

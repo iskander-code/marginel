@@ -1,11 +1,19 @@
 """Точка входа, трей, сессии и связь модулей."""
 from __future__ import annotations
 
+import sys
+
+if len(sys.argv) == 4 and sys.argv[1] == "--scan":
+    # Отдельный процесс для чтения сканов. Qt в нём загружать нельзя, см. core/scan.py.
+    from core import scan
+
+    scan.main(sys.argv[2], sys.argv[3])
+    sys.exit()
+
 import base64
 import json
 import logging
 import logging.handlers
-import sys
 import tempfile
 import threading
 import time
@@ -13,15 +21,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, QProcess, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QGuiApplication, QIcon, QImage
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from core import winapi
 from core.audio_listener import AudioListener, local_whisper_available
-from core.config import APP_DIR, APP_NAME, Config, is_local
+from core.config import APP_DIR, APP_NAME, DATA_DIR, FROZEN, Config, is_local
 from core.history import HistoryStore, export, summary_messages
 from core.hotkeys import HotkeyManager
+from core.i18n import decimal, plural, t
 from core.knowledge import KnowledgeBase
 from core.knowledge import load as load_document
 from core.llm_client import LLMClient, describe_error, fetch_models
@@ -87,7 +96,7 @@ def grab_screen(monitor: str) -> QImage:
 def encode_image(image: QImage, max_side: int) -> str:
     """Уменьшает и сжимает снимок в data URL. Выполняется в фоне: это десятки миллисекунд."""
     if image.isNull():
-        raise RuntimeError("Windows не дала сделать снимок экрана")
+        raise RuntimeError(t("Windows не дала сделать снимок экрана"))
     if max(image.width(), image.height()) > max_side:
         image = image.scaled(
             max_side, max_side,
@@ -124,14 +133,6 @@ class Turn:
     wait: float = 0  # секунд до первых слов ответа
 
 
-def plural(count: int, one: str, few: str, many: str) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return f"{count} {one}"
-    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
-        return f"{count} {few}"
-    return f"{count} {many}"
-
-
 def text_part(text: str) -> dict:
     return {"type": "text", "text": text}
 
@@ -157,6 +158,8 @@ class Controller(QObject):
         self.llm.rerouted.connect(self._on_rerouted)
         self.llm.finished.connect(self._on_finished)
         self.llm.failed.connect(self._on_failed)
+        self.restart = False
+        self._language = self.config["ui"]["language"]
         self.request = 0          # номер текущего запроса, 0 — свободны
         self.turns: list[Turn] = []
         self.position = -1        # какой ответ на экране
@@ -222,17 +225,17 @@ class Controller(QObject):
     def _build_tray(self) -> None:
         self.menu = QMenu()
         self.menu.setStyleSheet(theme.menu_qss())
-        self.menu.addAction(f"Открыть {APP_NAME}", self.open_launcher)
-        self.menu.addAction("Показать / Скрыть", self.toggle_visible)
+        self.menu.addAction(t("Открыть {0}", APP_NAME), self.open_launcher)
+        self.menu.addAction(t("Показать / Скрыть"), self.toggle_visible)
         self.menu.addSeparator()
         # Эти пункты относятся к оверлею и нужны только во время сессии.
         self.session_actions = [
-            self.menu.addAction("Клики сквозь окно", self.toggle_click_through),
-            self.menu.addAction("Маскировка", self.toggle_masked),
-            self.menu.addAction("Завершить сессию", self.end_session),
+            self.menu.addAction(t("Клики сквозь окно"), self.toggle_click_through),
+            self.menu.addAction(t("Маскировка"), self.toggle_masked),
+            self.menu.addAction(t("Завершить сессию"), self.end_session),
         ]
         self.menu.addSeparator()
-        self.menu.addAction("Выход", self.app.quit)
+        self.menu.addAction(t("Выход"), self.app.quit)
         self.tray = QSystemTrayIcon(app_icon(), self)
         self.tray.setToolTip(APP_NAME)
         self.tray.setContextMenu(self.menu)
@@ -260,8 +263,8 @@ class Controller(QObject):
 
     def _capture_warning(self) -> None:
         self.report(
-            "Windows не скрыла окно от записи экрана: его могут видеть другие. "
-            "Нужна Windows 10 версии 2004 или новее."
+            t("Windows не скрыла окно от записи экрана: его могут видеть другие. "
+            "Нужна Windows 10 версии 2004 или новее.")
         )
 
     # --- сессия ------------------------------------------------------------
@@ -305,17 +308,17 @@ class Controller(QObject):
             try:
                 path = export(session, self.config.export_dir())
             except OSError as exc:
-                error = f"Не удалось сохранить файл сессии: {exc}"
+                error = t("Не удалось сохранить файл сессии: {0}", exc)
         if error:
             self.launcher.show_notice(error)
             return
         enough = len(session["items"]) + len(session["transcript"]) > 1
         if not (summary and self.config["auto_summary"] and enough) or self.config.llm_problem():
             if path:
-                self.launcher.show_notice(f"Запись сессии: {path}")
+                self.launcher.show_notice(t("Запись сессии: {0}", path))
             return
-        saved = f"Запись сессии: {path}. " if path else ""
-        self.launcher.show_notice(f"{saved}Готовлю итог…")
+        saved = t("Запись сессии: {0}. ", path) if path else ""
+        self.launcher.show_notice(t("{0}Готовлю итог…", saved))
         client, parts = LLMClient(self), []
 
         def done(note: str) -> None:
@@ -333,14 +336,14 @@ class Controller(QObject):
                 if path:
                     export(session, path.parent)
             except OSError as exc:
-                problem = f"Не удалось дописать итог: {exc}"
-            done(problem or f"{saved}Итог добавлен.")
+                problem = t("Не удалось дописать итог: {0}", exc)
+            done(problem or t("{0}Итог добавлен.", saved))
 
         client.chunk.connect(lambda _rid, text: parts.append(text))
         client.rerouted.connect(lambda *_: parts.clear())
         client.finished.connect(finished)
         client.failed.connect(
-            lambda _rid, text: done(f"{saved}Итог не получен: {text.splitlines()[0]}")
+            lambda _rid, text: done(t("{0}Итог не получен: {1}", saved, text.splitlines()[0]))
         )
         self.summaries.add(client)
         client.ask(self.config.routes(), summary_messages(session), *self._limits())
@@ -375,6 +378,11 @@ class Controller(QObject):
     def _sound_settings(self) -> tuple:
         return (json.dumps(self.config["audio"], sort_keys=True), self.config.stt_key())
 
+    def _relaunch(self) -> None:
+        """Язык меняется перезапуском: так все окна собираются заново."""
+        self.restart = True
+        self.app.quit()
+
     def apply_settings(self) -> None:
         if not self.request:
             self.overlay.set_model(self.config.llm["model"])
@@ -385,6 +393,12 @@ class Controller(QObject):
             self.clip = ""
         self._show_attached()
         self._save()
+        if self.config["ui"]["language"] != self._language:
+            self._language = self.config["ui"]["language"]
+            if not self.session:
+                self._relaunch()
+                return
+            self.launcher.show_notice(t("Язык сменится после перезапуска программы."))
         if self._sound_settings() != self._sound_used:
             self._sound_used = self._sound_settings()
             if self.listener:  # новые параметры звука вступают в силу сразу
@@ -435,19 +449,19 @@ class Controller(QObject):
         """Состояние подключений на главной. Связь проверяется через GET /models."""
         home = self.launcher.home
         problem = self._sound_problem()
-        home.sound.set_state(problem or "Готов", "warning" if problem else "listening")
+        home.sound.set_state(problem or t("Готов"), "warning" if problem else "listening")
         llm = self.config.llm
         spares = len(self.config.routes()) - 1
         current = (self.config["provider"], llm["base_url"], llm["api_key"], llm["model"], spares)
         if not llm["base_url"].strip() or (not llm["api_key"] and not is_local(llm["base_url"])):
             self._checked = None
-            what = "ключ не добавлен" if llm["base_url"].strip() else "не указан Base URL"
+            what = t("ключ не добавлен") if llm["base_url"].strip() else t("не указан Base URL")
             home.model.set_state(f"{current[0]}: {what}", "warning")
             return
         if current == self._checked:
             return
         self._checked = current
-        home.model.set_state("Проверяю подключение…", "border-input")
+        home.model.set_state(t("Проверяю подключение…"), "border-input")
 
         def work():
             models, error = [], ""
@@ -471,22 +485,22 @@ class Controller(QObject):
             self._checked = None  # при следующем открытии проверим снова
             status.set_state(error.splitlines()[0], "danger")
         elif not model:
-            status.set_state(f"{provider} подключён, выберите модель", "warning")
+            status.set_state(t("{0} подключён, выберите модель", provider), "warning")
         elif models and model.removeprefix("models/") not in models:
-            status.set_state(f"{model}: нет в списке провайдера", "warning")
+            status.set_state(t("{0}: нет в списке провайдера", model), "warning")
         else:
             status.set_state(
-                f"{model} · {'есть резерв' if spares else 'подключено'}", "listening"
+                f"{model} · {t('есть резерв') if spares else t('подключено')}", "listening"
             )
 
     def _sound_problem(self) -> str:
         audio = self.config["audio"]
         if audio["mode"] == "local":
-            return "" if local_whisper_available() else "Не установлен faster-whisper"
+            return "" if local_whisper_available() else t("Не установлен faster-whisper")
         if not audio["stt_model"]:
-            return "Не выбрана модель речи"
+            return t("Не выбрана модель речи")
         if not self.config.stt_key() and not is_local(audio["stt_base_url"]):
-            return "Не добавлен ключ"
+            return t("Не добавлен ключ")
         return ""
 
     # --- горячие клавиши ---------------------------------------------------
@@ -548,7 +562,7 @@ class Controller(QObject):
         self.launcher.set_opacity(percent)
         self.launcher.customize.sync()
         if self.overlay.isVisible():
-            self.overlay.notice(f"Прозрачность {100 - percent}%")
+            self.overlay.notice(t("Прозрачность {0}%", 100 - percent))
 
     def toggle_click_through(self) -> None:
         if not self.session:
@@ -557,7 +571,7 @@ class Controller(QObject):
         self.overlay.set_click_through(enabled)
         if enabled:
             key = self.config["hotkeys"]["click_through"]
-            self.overlay.notice(f"Клики проходят сквозь окно. Вернуть: {key}", 3000)
+            self.overlay.notice(t("Клики проходят сквозь окно. Вернуть: {0}", key), 3000)
 
     def toggle_masked(self) -> None:
         self.config["ui"]["masked"] = not self.config["ui"]["masked"]
@@ -597,7 +611,7 @@ class Controller(QObject):
         turn, total = self.turns[self.position], len(self.turns)
         parts = [f"{self.position + 1}/{total}"] if total > 1 else []
         if turn.wait:
-            parts.append(f"{turn.wait:.1f} с".replace(".", ","))
+            parts.append(t("{0} с", decimal(turn.wait)))
         return "  ·  ".join(parts)
 
     def browse(self, step: int) -> None:
@@ -616,11 +630,11 @@ class Controller(QObject):
             index = self.copied % len(blocks)
             self.copied += 1
             self.clipboard.setText(blocks[index])
-            which = f" {index + 1} из {len(blocks)}" if len(blocks) > 1 else ""
-            self.overlay.notice(f"Код{which} скопирован")
+            which = t(" {0} из {1}", index + 1, len(blocks)) if len(blocks) > 1 else ""
+            self.overlay.notice(t("Код{0} скопирован", which))
         elif self.overlay.answer():
             self.clipboard.setText(self.overlay.answer())
-            self.overlay.notice("Ответ скопирован")
+            self.overlay.notice(t("Ответ скопирован"))
 
     # --- вложения: снимки и буфер обмена ---------------------------------------
 
@@ -629,7 +643,7 @@ class Controller(QObject):
         if self.shots:
             parts.append(plural(len(self.shots), "снимок", "снимка", "снимков"))
         if self.clip:
-            parts.append("буфер")
+            parts.append(t("буфер"))
         ready = sum(1 for d in self.knowledge.documents if not d.error)
         if ready:
             parts.append(plural(ready, "файл", "файла", "файлов"))
@@ -654,7 +668,7 @@ class Controller(QObject):
             self.start_session()
         text = self.clip or self._read_clipboard()
         if not text:
-            self.overlay.notice("В буфере обмена нет текста", 2500)
+            self.overlay.notice(t("В буфере обмена нет текста"), 2500)
             return
         self.clip = ""
         content = [text_part(f"Разбери скопированный текст или код и ответь по сути:\n\n{text}")]
@@ -671,7 +685,7 @@ class Controller(QObject):
             try:
                 url = encode_image(image, side)
             except Exception as exc:
-                error = f"Скриншот не получен: {exc}"
+                error = t("Скриншот не получен: {0}", exc)
             try:
                 self.shot_ready.emit(session, url, error, send)
             except RuntimeError:
@@ -699,10 +713,10 @@ class Controller(QObject):
                 else "Скриншот моего экрана."
             )
             shown = plural(len(self.shots), "снимок", "снимка", "снимков")
-            self._send([text_part(text)], "Экран", shown, "Снимок экрана", "")
+            self._send([text_part(text)], "Экран", shown, t("Снимок экрана"), "")
         else:
             self._show_attached()
-            self.overlay.notice(f"Снимков: {len(self.shots)}. Добавьте ещё или задайте вопрос", 2500)
+            self.overlay.notice(t("Снимков: {0}. Добавьте ещё или задайте вопрос", len(self.shots)), 2500)
 
     # --- запросы к модели --------------------------------------------------
 
@@ -716,7 +730,7 @@ class Controller(QObject):
     def _messages(self, content: list, query: str) -> list[dict]:
         """Промпт, материалы, память сессии и новый вопрос. Снимков уходит не больше трёх."""
         if not query:  # на снимке вопрос не виден поиску: опираемся на прошлые вопросы
-            query = " ".join(t.question for t in self.turns[-3:])
+            query = " ".join(turn.question for turn in self.turns[-3:])
         system = "\n\n".join(p for p in (self.config.full_prompt(), self.knowledge.context(query)) if p)
         left = MAX_SHOTS
         messages = []
@@ -738,7 +752,7 @@ class Controller(QObject):
     def _send(self, content: list, kind: str, shown: str, question: str, query: str) -> None:
         problem = self.config.llm_problem()
         if problem:
-            self.overlay.show_error(f"{problem}. Откройте «Настройка» → «Модель».")
+            self.overlay.show_error(t("{0}. Откройте «Настройка» → «Модель».", problem))
             return
         if self.shots:
             content = content + [
@@ -761,7 +775,7 @@ class Controller(QObject):
             self.overlay.set_model(routes[0]["model"])
             self._show_turn()
         else:
-            self.overlay.notice(f"Новый ответ: {self.config['hotkeys']['next']}", 3000)
+            self.overlay.notice(t("Новый ответ: {0}", self.config['hotkeys']['next']), 3000)
         self.overlay.set_live("")
 
     def ask_text(self, text: str) -> None:
@@ -783,7 +797,7 @@ class Controller(QObject):
         if self.shots:
             self._send(
                 [text_part("Снимки моего экрана по порядку, это одна задача.")], "Экран",
-                plural(len(self.shots), "снимок", "снимка", "снимков"), "Снимок экрана", "",
+                plural(len(self.shots), "снимок", "снимка", "снимков"), t("Снимок экрана"), "",
             )
         elif self.phrases:
             self.ask_heard()
@@ -913,7 +927,7 @@ class Controller(QObject):
             return
         # Ответ на экране не трогаем: новая фраза ждёт своей очереди отдельной строкой.
         self.audio_pending = self.audio_pending or auto
-        self.overlay.set_live(text if self.audio_pending else f"{text}  ·  Enter — ответить")
+        self.overlay.set_live(text if self.audio_pending else t("{0}  ·  Enter — ответить", text))
 
     # --- завершение --------------------------------------------------------
 
@@ -942,7 +956,7 @@ def install_error_hooks(controller: Controller) -> None:
     def report(kind, value, trace):
         log.error("Непойманная ошибка", exc_info=(kind, value, trace))
         try:
-            controller.crashed.emit(f"Внутренняя ошибка: {value}. Подробности в app.log.")
+            controller.crashed.emit(t("Внутренняя ошибка: {0}. Подробности в app.log.", value))
         except RuntimeError:
             pass
 
@@ -955,7 +969,7 @@ def main() -> int:
         level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s",
         handlers=[
             logging.handlers.RotatingFileHandler(
-                APP_DIR / "app.log", maxBytes=500_000, backupCount=1, encoding="utf-8"
+                DATA_DIR / "app.log", maxBytes=500_000, backupCount=1, encoding="utf-8"
             )
         ],
     )
@@ -968,12 +982,17 @@ def main() -> int:
     lock = QLockFile(str(Path(tempfile.gettempdir()) / f"{APP_NAME.lower()}.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        print("Приложение уже запущено: ищите значок в трее.")
+        winapi.message(APP_NAME, t("{0} уже запущен. Ищите значок в трее, рядом с часами.", APP_NAME))
         return 1
+    winapi.mark_running(f"{APP_NAME}Running")  # по этой метке установщик просит закрыть программу
     controller = Controller(app)
     install_error_hooks(controller)
     QTimer.singleShot(0, controller.start)
-    return app.exec()
+    code = app.exec()
+    if controller.restart:
+        lock.unlock()
+        QProcess.startDetached(sys.executable, [] if FROZEN else [str(APP_DIR / "main.py")])
+    return code
 
 
 if __name__ == "__main__":

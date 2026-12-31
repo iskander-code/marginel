@@ -6,9 +6,11 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from core.config import APP_DIR
+from core import i18n
+from core.config import DATA_DIR
+from core.i18n import t
 
-HISTORY_DIR = APP_DIR / "history"
+HISTORY_DIR = DATA_DIR / "history"
 SUMMARY_CHARS = 24_000
 SUMMARY_PROMPT = (
     "Сделай итог рабочей сессии по её записи. Формат Markdown, без заголовка первого уровня: "
@@ -65,7 +67,7 @@ class HistoryStore:
             _write(self._path(session["id"]), json.dumps(session, ensure_ascii=False, indent=1))
             return ""
         except OSError as exc:
-            return f"Не удалось сохранить историю: {exc}"
+            return t("Не удалось сохранить историю: {0}", exc)
 
     def load_all(self) -> list[dict]:
         """Все сессии, новые сверху. Повреждённые файлы пропускаются. Вызывать в фоне."""
@@ -110,29 +112,29 @@ def when(session: dict) -> str:
 def title(session: dict) -> str:
     if session["items"]:
         return " ".join(session["items"][0]["question"].split())
-    return "Только расшифровка"
+    return t("Только расшифровка")
 
 
 def search_text(session: dict) -> str:
     return " ".join(
         [when(session), session["model"], session["summary"]]
         + [f"{i['question']} {i['answer']}" for i in session["items"]]
-        + [t["text"] for t in session["transcript"]]
+        + [row["text"] for row in session["transcript"]]
     ).lower()
 
 
 def to_markdown(session: dict) -> str:
-    lines = [f"# Сессия {when(session)}", "", f"Модель: {session['model']}", ""]
+    lines = [t("# Сессия {0}", when(session)), "", t("Модель: {0}", session['model']), ""]
     if session["summary"]:
-        lines += ["## Итог", "", session["summary"].strip(), ""]
+        lines += [f"## {t('Итог')}", "", session["summary"].strip(), ""]
     for item in session["items"]:
-        lines += [f"## {item['time'][11:16]} · {item['kind']}", ""]
+        lines += [f"## {item['time'][11:16]} · {t(item['kind'])}", ""]
         lines += [f"> {line}" for line in item["question"].splitlines() if line.strip()]
         lines += ["", item["answer"].strip(), ""]
     if session["transcript"]:
-        lines += ["## Расшифровка", ""]
+        lines += [f"## {t('Расшифровка')}", ""]
         for row in session["transcript"]:
-            lines.append(f"- {row['time'][11:16]} **{row['speaker']}:** {row['text']}")
+            lines.append(f"- {row['time'][11:16]} **{t(row['speaker'])}:** {row['text']}")
         lines.append("")
     return "\n".join(lines)
 
@@ -144,8 +146,9 @@ def export(session: dict, folder: Path) -> Path:
 
 
 def summary_messages(session: dict) -> list[dict]:
+    own = i18n.UI_LANGUAGES[i18n.current()]
     text = to_markdown({**session, "summary": ""})
     if len(text) > SUMMARY_CHARS:  # важнее начало и конец
         half = SUMMARY_CHARS // 2
         text = f"{text[:half]}\n\n[…]\n\n{text[-half:]}"
-    return [{"role": "system", "content": SUMMARY_PROMPT}, {"role": "user", "content": text}]
+    return [{"role": "system", "content": f"{SUMMARY_PROMPT} Пиши на языке: {own}."}, {"role": "user", "content": text}]

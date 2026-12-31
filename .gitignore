@@ -9,3 +9,5 @@ app.log*
 history/
 exports/
 replica/
+build/
+dist/

@@ -12,6 +12,7 @@ import httpx
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.config import is_local
+from core.i18n import t
 
 
 class ApiError(Exception):
@@ -31,7 +32,7 @@ def _url(base_url: str, path: str) -> str:
     except ValueError:
         valid = False
     if not valid:
-        raise ApiError("Неверный Base URL. Он должен начинаться с http:// или https://.")
+        raise ApiError(t("Неверный Base URL. Он должен начинаться с http:// или https://."))
     return f"{base}/{path}"
 
 
@@ -60,7 +61,7 @@ def _headers(api_key: str) -> dict[str, str]:
     if not key:
         return {}
     if not key.isascii():
-        raise ApiError("В API-ключе есть недопустимые символы. Скопируйте его заново.")
+        raise ApiError(t("В API-ключе есть недопустимые символы. Скопируйте его заново."))
     return {"Authorization": f"Bearer {key}"}
 
 
@@ -87,23 +88,24 @@ def _http_error(response: httpx.Response) -> ApiError:
     except ValueError:  # нет заголовка или в нём дата
         wait = 0.0
     if code == 429:
-        hint = f" Повторите через {wait:.0f} с." if wait else " Подождите и повторите."
-        text = "Слишком много запросов или исчерпана квота (429)." + hint
+        hint = t(" Повторите через {0:.0f} с.", wait) if wait else t(" Подождите и повторите.")
+        text = t("Слишком много запросов или исчерпана квота (429).") + hint
     elif code in (401, 403) or (code == 400 and "api key" in detail.lower()):
-        text = f"Ключ не принят ({code}). Проверьте API Key в настройках."
+        text = t("Ключ не принят ({0}). Проверьте API Key в настройках.", code)
+        code = 401  # Gemini сообщает о неверном ключе кодом 400
     elif code == 402:
-        text = "Недостаточно средств на счёте провайдера (402)."
+        text = t("Недостаточно средств на счёте провайдера (402).")
     elif code == 404:
         text = (
-            "Модель или адрес не найдены (404). Возможно, модель сняли с поддержки: "
-            "нажмите «Загрузить модели» в настройках и выберите другую."
+            t("Модель или адрес не найдены (404). Возможно, модель сняли с поддержки: "
+            "нажмите «Загрузить модели» в настройках и выберите другую.")
         )
     elif code == 413:
-        text = "Запрос слишком большой для этой модели (413)."
+        text = t("Запрос слишком большой для этой модели (413).")
     elif code >= 500:
-        text = f"Сбой на стороне провайдера ({code}). Повторите позже."
+        text = t("Сбой на стороне провайдера ({0}). Повторите позже.", code)
     else:
-        text = f"Запрос отклонён ({code}). Возможно, модель не поддерживает такой ввод."
+        text = t("Запрос отклонён ({0}). Возможно, модель не поддерживает такой ввод.", code)
     return ApiError(f"{text}\n\n{detail}" if detail else text, code, wait)
 
 
@@ -111,12 +113,12 @@ def describe_error(exc: Exception) -> str:
     if isinstance(exc, ApiError):
         return str(exc)
     if isinstance(exc, httpx.TimeoutException):
-        return "Сервер не ответил вовремя (таймаут). Повторите запрос."
+        return t("Сервер не ответил вовремя (таймаут). Повторите запрос.")
     if isinstance(exc, httpx.ConnectError):
-        return "Нет соединения. Проверьте интернет и Base URL. Для Ollama: запущен ли сервер?"
+        return t("Нет соединения. Проверьте интернет и Base URL. Для Ollama: запущен ли сервер?")
     if isinstance(exc, httpx.HTTPError):
-        return f"Ошибка сети: {type(exc).__name__}."
-    return f"Непредвиденная ошибка: {type(exc).__name__}: {exc}"
+        return t("Ошибка сети: {0}.", type(exc).__name__)
+    return t("Непредвиденная ошибка: {0}: {1}", type(exc).__name__, exc)
 
 
 def fetch_models(base_url: str, api_key: str) -> list[str]:
@@ -129,10 +131,10 @@ def fetch_models(base_url: str, api_key: str) -> list[str]:
     try:
         body = response.json()
     except ValueError:
-        raise ApiError("Сервер вернул не JSON. Проверьте Base URL.") from None
+        raise ApiError(t("Сервер вернул не JSON. Проверьте Base URL.")) from None
     items = body.get("data") if isinstance(body, dict) else body
     if not isinstance(items, list):
-        raise ApiError("Неожиданный формат списка моделей.")
+        raise ApiError(t("Неожиданный формат списка моделей."))
     ids = {
         str(item["id"]).removeprefix("models/")  # так отдаёт Gemini
         for item in items
@@ -167,13 +169,13 @@ def _transcribe_gemini(base_url: str, api_key: str, model: str, wav: bytes, lang
         pieces = (found[0].get("content") or {}).get("parts") or []
         return "".join(p.get("text") or "" for p in pieces if not p.get("thought")).strip()
     except (ValueError, AttributeError):
-        raise ApiError("Неожиданный ответ сервиса распознавания.") from None
+        raise ApiError(t("Неожиданный ответ сервиса распознавания.")) from None
 
 
 def transcribe(base_url: str, api_key: str, model: str, wav: bytes, language: str = "") -> str:
     """POST /audio/transcriptions. Блокирующий вызов — запускать в фоне."""
     if not model.strip():
-        raise ApiError("Не выбрана модель распознавания (Настройки → Звук).")
+        raise ApiError(t("Не выбрана модель распознавания (Настройки → Звук)."))
     if GEMINI_HOST in base_url:
         return _transcribe_gemini(base_url, api_key, model.strip(), wav, language.strip())
     data = {"model": model.strip(), "response_format": "json"}
@@ -191,7 +193,7 @@ def transcribe(base_url: str, api_key: str, model: str, wav: bytes, language: st
     try:
         return str(response.json().get("text") or "").strip()
     except (ValueError, AttributeError):
-        raise ApiError("Неожиданный ответ сервиса распознавания.") from None
+        raise ApiError(t("Неожиданный ответ сервиса распознавания.")) from None
 
 
 def _delta_text(payload: dict) -> str:
@@ -251,7 +253,7 @@ class LLMClient(QObject):
             order = sorted(routes, key=lambda r: self._paused.get(self._key(r), 0) > now)
             errors: list[tuple[str, str]] = []
             if order[0] is not routes[0]:
-                self.rerouted.emit(rid, order[0]["model"], "у основной модели пауза после сбоя")
+                self.rerouted.emit(rid, order[0]["model"], t("у основной модели пауза после сбоя"))
             for number, route in enumerate(order, start=1):
                 limit = timeout if number == len(order) else min(first, timeout)
                 try:
@@ -264,7 +266,7 @@ class LLMClient(QObject):
                     if cancel.is_set():
                         return
                     if not got_text:
-                        raise ApiError("Модель вернула пустой ответ. Попробуйте ещё раз.")
+                        raise ApiError(t("Модель вернула пустой ответ. Попробуйте ещё раз."))
                     self._paused.pop(self._key(route), None)
                     self.finished.emit(rid)
                     return
@@ -272,7 +274,7 @@ class LLMClient(QObject):
                     if cancel.is_set():
                         return
                     self._pause(route, exc)
-                    errors.append((route["model"] or "модель не выбрана", describe_error(exc)))
+                    errors.append((route["model"] or t("модель не выбрана"), describe_error(exc)))
                     if number < len(order):
                         self.rerouted.emit(
                             rid, order[number]["model"], errors[-1][1].splitlines()[0]
@@ -281,7 +283,7 @@ class LLMClient(QObject):
                 self.failed.emit(rid, errors[0][1])
             else:
                 lines = [f"{model}: {text.splitlines()[0]}" for model, text in errors]
-                self.failed.emit(rid, "Не ответила ни одна модель.\n\n" + "\n".join(lines))
+                self.failed.emit(rid, t("Не ответила ни одна модель.\n\n") + "\n".join(lines))
         except RuntimeError:
             pass  # приложение уже закрывается, объект Qt удалён
 
@@ -315,7 +317,7 @@ class LLMClient(QObject):
                 return
             except ApiError as exc:
                 # 400 и 422 приходят до начала ответа: сервер не принял параметр.
-                refused = exc.code in (400, 422) and "Ключ не принят" not in str(exc)
+                refused = exc.code in (400, 422)
                 if not refused or effort == efforts[-1]:
                     raise
 
@@ -323,7 +325,7 @@ class LLMClient(QObject):
     def _stream_once(settings, messages, timeout, cancel, effort):
         model = settings["model"].strip()
         if not model:
-            raise ApiError("Не выбрана модель. Откройте настройки и укажите Model ID.")
+            raise ApiError(t("Не выбрана модель. Откройте настройки и укажите Model ID."))
         base_url = settings["base_url"]
         body = {"model": model, "messages": messages, "stream": True}
         if effort:
@@ -342,7 +344,7 @@ class LLMClient(QObject):
                 # Сервер проигнорировал stream=True и ответил целиком.
                 body = json.loads(response.read())
                 if isinstance(body, dict) and body.get("error"):
-                    raise ApiError(f"Ошибка провайдера: {_detail(body)}")
+                    raise ApiError(t("Ошибка провайдера: {0}", _detail(body)))
                 yield _delta_text(body)
                 return
             started = False
@@ -351,7 +353,7 @@ class LLMClient(QObject):
                     return
                 # Служебные строки «ещё думаю» не считаются ответом и таймаут не продлевают.
                 if not started and time.monotonic() > deadline:
-                    raise httpx.ReadTimeout("нет начала ответа")
+                    raise httpx.ReadTimeout(t("нет начала ответа"))
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
@@ -364,7 +366,7 @@ class LLMClient(QObject):
                 if not isinstance(payload, dict):
                     continue
                 if payload.get("error"):
-                    raise ApiError(f"Ошибка провайдера: {_detail(payload)}")
+                    raise ApiError(t("Ошибка провайдера: {0}", _detail(payload)))
                 text = _delta_text(payload)
                 if text:
                     started = True

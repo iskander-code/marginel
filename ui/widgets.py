@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.hotkeys import KEYS
+from core.i18n import t
 from ui import theme
 
 C = theme.COLOR
@@ -213,8 +214,8 @@ class FileRow(QWidget):
         text = label(name)
         text.setToolTip(path)
         note = label(detail, "failed" if failed else "muted")
-        drop = QToolButton(toolTip="Убрать")
-        drop.setAccessibleName(f"Убрать {name}")
+        drop = QToolButton(toolTip=t("Убрать"))
+        drop.setAccessibleName(t("Убрать {0}", name))
         drop.setIcon(theme.icon("close", C["text-muted"]))
         drop.clicked.connect(lambda _checked=False: self.removed.emit(path))
         for widget in (mark, text, note):
@@ -468,5 +469,5 @@ class HotkeyField(HoverButton):
         color = C["accent"] if self._active else C["text"]
         p.setPen(QColor(color))
         p.setFont(self.ui_font(12))
-        text = "Нажмите сочетание… Esc — отмена" if self._active else pretty(self.combo)
+        text = t("Нажмите сочетание… Esc — отмена") if self._active else pretty(self.combo)
         p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, text)

@@ -12,8 +12,17 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from core import i18n
+from core.i18n import t
+
 MAX_PAGES = 60
 WIDTH = 2000  # точек по ширине страницы: мельче текст теряется, крупнее — медленнее
+
+
+def _command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--scan"]
+    return [sys.executable, "-X", "utf8", str(Path(__file__).parent.parent / "main.py"), "--scan"]
 
 
 def read_pages(path: Path, pages: list[int]) -> dict[int, str]:
@@ -21,17 +30,17 @@ def read_pages(path: Path, pages: list[int]) -> dict[int, str]:
     pages = pages[:MAX_PAGES]
     try:
         done = subprocess.run(
-            [sys.executable, "-X", "utf8", __file__, str(path), json.dumps(pages)],
+            [*_command(), str(path), json.dumps(pages)],
             capture_output=True, stdin=subprocess.DEVNULL, timeout=30 + 5 * len(pages),
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         result = json.loads(done.stdout.decode("utf-8"))
     except subprocess.TimeoutExpired:
-        raise ValueError("скан распознаётся слишком долго") from None
+        raise ValueError(t("скан распознаётся слишком долго")) from None
     except (OSError, ValueError):
-        raise ValueError("не удалось распознать скан") from None
+        raise ValueError(t("не удалось распознать скан")) from None
     if "error" in result:
-        raise ValueError(result["error"])
+        raise ValueError(t(result["error"]))
     return {int(number): text for number, text in result.items()}
 
 
@@ -41,7 +50,7 @@ def _recognize_pages(path: Path, pages: list[int]) -> dict[int, str]:
         from winrt.windows.graphics.imaging import BitmapDecoder
         from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
     except ImportError:
-        raise ValueError("для сканов выполните pip install -r requirements.txt") from None
+        raise ValueError(t("для сканов выполните pip install -r requirements.txt")) from None
 
     async def work() -> dict[int, str]:
         recognize = _recognizer()
@@ -77,7 +86,7 @@ def _recognizer() -> Callable:
         engine = OcrEngine.try_create_from_language(Language("ru"))
     engine = engine or OcrEngine.try_create_from_user_profile_languages()
     if engine is None:
-        raise ValueError("в Windows не установлено распознавание текста")
+        raise ValueError(t("в Windows не установлено распознавание текста"))
 
     async def recognize(bitmap) -> str:
         found = await engine.recognize_async(bitmap)
@@ -86,9 +95,12 @@ def _recognizer() -> Callable:
     return recognize
 
 
-if __name__ == "__main__":
+def main(path: str, pages: str) -> None:
+    """Тело отдельного процесса: печатает JSON с текстом страниц."""
+    i18n.use("ru")  # ошибку переведёт приложение: выбранный язык известен только ему
     try:
-        answer = _recognize_pages(Path(sys.argv[1]), json.loads(sys.argv[2]))
+        answer = _recognize_pages(Path(path), json.loads(pages))
     except Exception as exc:
-        answer = {"error": str(exc) if type(exc) is ValueError else "не удалось распознать скан"}
-    sys.stdout.write(json.dumps(answer, ensure_ascii=False))
+        answer = {"error": str(exc) if type(exc) is ValueError else t("не удалось распознать скан")}
+    sys.stdout.buffer.write(json.dumps(answer, ensure_ascii=False).encode("utf-8"))
+    sys.stdout.flush()

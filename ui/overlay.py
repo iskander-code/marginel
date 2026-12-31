@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from core import winapi
 from core.config import APP_NAME, BREVITY
+from core.i18n import t
 from ui import theme
 from ui.markdown import MarkdownRenderer, code_blocks
 
@@ -180,14 +181,14 @@ class Overlay(QWidget):
         row.setSpacing(1)
         self.dot = self._tool(self.listen_requested.emit)
         self.pointer = self._tool(self.click_through_requested.emit)
-        self.pointer.setToolTip("Клики сквозь окно. Вернуть можно только горячей клавишей")
+        self.pointer.setToolTip(t("Клики сквозь окно. Вернуть можно только горячей клавишей"))
         self.model = ElidedLabel()
         self.model.setObjectName("model")
         # Подпись не перехватывает мышь, чтобы за неё тоже можно было тащить окно.
         self.model.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.glass = self._tool(self._toggle_glass, "Прозрачность. Ещё можно Ctrl + колесо мыши")
-        self.gear = self._tool(self.settings_requested.emit, f"Открыть {APP_NAME}")
-        self.cross = self._tool(self.hide, "Скрыть")
+        self.glass = self._tool(self._toggle_glass, t("Прозрачность. Ещё можно Ctrl + колесо мыши"))
+        self.gear = self._tool(self.settings_requested.emit, t("Открыть {0}", APP_NAME))
+        self.cross = self._tool(self.hide, t("Скрыть"))
         for widget in (self.dot, self.pointer):
             row.addWidget(widget)
         row.addWidget(self.model, 1)
@@ -206,7 +207,7 @@ class Overlay(QWidget):
         self.slider.valueChanged.connect(lambda v: self.opacity_requested.emit(MAX_OPACITY - v))
         self.slider_value = QLabel()
         self.slider_value.setFixedWidth(34)
-        line.addWidget(QLabel("Прозрачность"))
+        line.addWidget(QLabel(t("Прозрачность")))
         line.addWidget(self.slider, 1)
         line.addWidget(self.slider_value)
         self.glass_row.hide()
@@ -241,7 +242,7 @@ class Overlay(QWidget):
         style_row.setSpacing(2)
         self.styles = QButtonGroup(self)
         for number, (value, (title, _)) in enumerate(BREVITY.items()):
-            button = QPushButton(title, checkable=True)
+            button = QPushButton(t(title), checkable=True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _checked, v=value: self.brevity_selected.emit(v))
             self.styles.addButton(button, number)
@@ -250,12 +251,12 @@ class Overlay(QWidget):
         self.attached = ElidedLabel()
         self.attached.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         style_row.addWidget(self.attached, 1)
-        self.trash = self._tool(self.clear_requested.emit, "Начать разговор заново")
+        self.trash = self._tool(self.clear_requested.emit, t("Начать разговор заново"))
         style_row.addWidget(self.trash)
         column.addLayout(style_row)
         entry = QHBoxLayout()
         entry.setSpacing(2)
-        self.input = QLineEdit(placeholderText="Спросить…")
+        self.input = QLineEdit(placeholderText=t("Спросить…"))
         self.input.returnPressed.connect(self._submit)
         grip = ResizeGrip()
         grip.dragged.connect(self._resize_by_grip)
@@ -375,7 +376,7 @@ class Overlay(QWidget):
 
     def set_listening(self, active: bool) -> None:
         self._listening = active
-        self.dot.setToolTip("Слушаю системный звук" if active else "Слушать системный звук")
+        self.dot.setToolTip(t("Слушаю системный звук") if active else t("Слушать системный звук"))
         self._paint_icons()
 
     def set_model(self, name: str) -> None:
@@ -388,7 +389,7 @@ class Overlay(QWidget):
             self._show_model()
 
     def _show_model(self) -> None:
-        name = self._model or "модель не выбрана"
+        name = self._model or t("модель не выбрана")
         self.model.set_full_text(f"{name}  ·  {self._position}" if self._position else name)
 
     def notice(self, text: str, msec: int = 1500) -> None:
@@ -428,7 +429,7 @@ class Overlay(QWidget):
             )
         color = theme.COLOR["masked-text" if self.ui["masked"] else "accent"]
         body = f"&nbsp; {escape(text)}" if text else ""
-        self.context.setText(f'<span style="color: {color};">{escape(kind)}</span>{body}')
+        self.context.setText(f'<span style="color: {color};">{escape(t(kind))}</span>{body}')
         self.context.setVisible(bool(kind))
         self.rule.setVisible(bool(kind))
 
@@ -489,7 +490,7 @@ class Overlay(QWidget):
         position = bar.value()
         html = self._renderer.render(self._answer)
         if self._busy and not self._answer:
-            html = f'<p style="color: {theme.COLOR["text-muted"]};">Думаю…</p>'
+            html = f'<p style="color: {theme.COLOR["text-muted"]};">{t("Думаю…")}</p>'
         if self._error:
             color = theme.COLOR["masked-text" if self.ui["masked"] else "danger"]
             message = escape(self._error).replace("\n", "<br>")

@@ -10,6 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from core import scan
+from core.i18n import t
 
 EXTENSIONS = (".pdf", ".docx", ".txt", ".md")
 MAX_FILE_MB = 25
@@ -38,10 +39,10 @@ def _read_pdf(path: Path) -> tuple[str, str]:
     try:
         from pypdf import PdfReader
     except ImportError:
-        raise ValueError("для PDF установите pypdf") from None
+        raise ValueError(t("для PDF установите pypdf")) from None
     reader = PdfReader(path)
     if reader.is_encrypted and not reader.decrypt(""):
-        raise ValueError("PDF защищён паролем")
+        raise ValueError(t("PDF защищён паролем"))
     pages = [(page.extract_text() or "").strip() for page in reader.pages]
     # Страница почти без текста — это картинка: её читает распознавание Windows.
     images = [number for number, text in enumerate(pages) if len(text) < 20]
@@ -50,13 +51,13 @@ def _read_pdf(path: Path) -> tuple[str, str]:
         try:
             for number, text in scan.read_pages(path, images).items():
                 pages[number] = max(text, pages[number], key=len)
-            note = "скан"
+            note = t("скан")
             if len(images) > scan.MAX_PAGES:
-                note = f"скан, первые {scan.MAX_PAGES} страниц"
+                note = t("скан, первые {0} страниц", scan.MAX_PAGES)
         except ValueError:
             if not any(pages):
                 raise
-            note = "часть страниц не прочитана"
+            note = t("часть страниц не прочитана")
     return "\n\n".join(pages), note
 
 
@@ -66,10 +67,10 @@ def _read_docx(path: Path) -> tuple[str, str]:
         with zipfile.ZipFile(path) as archive:
             info = archive.getinfo("word/document.xml")
             if info.file_size > MAX_DOCX_MB * 1024 * 1024:
-                raise ValueError("документ слишком большой")
+                raise ValueError(t("документ слишком большой"))
             root = ElementTree.fromstring(archive.read(info))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError):
-        raise ValueError("файл повреждён или защищён паролем") from None
+        raise ValueError(t("файл повреждён или защищён паролем")) from None
 
     def words(node) -> str:
         parts = []
@@ -136,17 +137,17 @@ def load(path: str) -> Document:
     document, source = Document(path), Path(path)
     try:
         if source.suffix.lower() not in EXTENSIONS:
-            raise ValueError("подходят только PDF, DOCX, TXT и MD")
+            raise ValueError(t("подходят только PDF, DOCX, TXT и MD"))
         if source.stat().st_size > MAX_FILE_MB * 1024 * 1024:
-            raise ValueError(f"файл больше {MAX_FILE_MB} МБ")
+            raise ValueError(t("файл больше {0} МБ", MAX_FILE_MB))
         reader = {".pdf": _read_pdf, ".docx": _read_docx}.get(source.suffix.lower(), _read_text)
         text, document.note = reader(source)
         document.text = text.replace("\x00", "").strip()
         if not document.text:
-            raise ValueError("в файле нет текста")
+            raise ValueError(t("в файле нет текста"))
         document.chunks = split(document.text)
     except FileNotFoundError:
-        document.error = "файл не найден"
+        document.error = t("файл не найден")
     except Exception as exc:  # повреждённый PDF может дать любую ошибку
         document.error = str(exc) or type(exc).__name__
     return document

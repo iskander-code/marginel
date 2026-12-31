@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
 
 from core.config import APP_NAME, Config
 from core.history import HistoryStore
+from core.i18n import t
 from ui import theme
 from ui.overlay import MAX_OPACITY, MIN_OPACITY
 from ui.pages.customize import CustomizePage
@@ -44,10 +45,10 @@ class Launcher(QWidget):
         self.history = HistoryPage(store)
         self.help = HelpPage(config)
         self._pages = (
-            ("home", "Главная", self.home),
-            ("settings", "Настройка", self.customize),
-            ("history", "История", self.history),
-            ("help", "Помощь", self.help),
+            ("home", t("Главная"), self.home),
+            ("settings", t("Настройка"), self.customize),
+            ("history", t("История"), self.history),
+            ("help", t("Помощь"), self.help),
         )
 
         root = QHBoxLayout(self)
@@ -69,7 +70,7 @@ class Launcher(QWidget):
             self.stack.addWidget(page)
         self._nav.idClicked.connect(self._open_index)
         side.addStretch(1)
-        leave = NavButton("exit", "Выход")
+        leave = NavButton("exit", t("Выход"))
         leave.setCheckable(False)
         leave.clicked.connect(self.quit_requested)
         side.addWidget(leave)
@@ -82,7 +83,7 @@ class Launcher(QWidget):
         row = QHBoxLayout(bar)
         row.setContentsMargins(32, 10, 10, 2)
         row.addStretch(1)
-        close = QToolButton(toolTip="Скрыть. Программа останется в трее")
+        close = QToolButton(toolTip=t("Скрыть. Программа останется в трее"))
         close.setIcon(theme.icon("close", theme.COLOR["text-muted"]))
         close.setIconSize(QSize(18, 18))
         close.setStyleSheet(
