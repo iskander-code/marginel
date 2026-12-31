@@ -1,96 +1,96 @@
+**English** · [Русский](README.ru.md) · [Қазақша](README.kk.md)
+
 # Marginel
 
-Помощник на полях экрана: слышит разговор, видит экран и отвечает в маленьком окне поверх остальных. Его окна не попадают в запись и демонстрацию экрана. Работает с любым OpenAI-совместимым API.
+An AI assistant in the margin of your screen: it hears the conversation, sees the screen and answers in a small window on top of the others. Its windows stay out of screen recordings and screen sharing. Works with any OpenAI-compatible API.
 
-Интерфейс на русском, казахском и английском. Нужна 64-разрядная Windows 10 версии 2004 или новее.
+The interface is available in English, Russian and Kazakh. Requires 64-bit Windows 10 version 2004 or later.
 
-## Установка
+## Installation
 
-Скачайте установщик со страницы [последней версии](https://github.com/storm98320/marginel/releases/latest) и запустите его. Python и права администратора не нужны. Установщик не подписан, поэтому Windows может показать синее окно SmartScreen: «Подробнее» → «Выполнить в любом случае».
+Download the installer from the [latest release](https://github.com/storm98320/marginel/releases/latest) and run it. You don't need Python or administrator rights. The installer is not signed, so Windows may show a blue SmartScreen window: **More info** → **Run anyway**.
 
-Настройки, ключи и история установленной программы лежат в `%LOCALAPPDATA%\Marginel`, файлы сессий — в `Документы\Marginel`. Удаление — через «Параметры» → «Приложения».
+Settings, keys and history are stored in `%LOCALAPPDATA%\Marginel`, session files in `Documents\Marginel`. To uninstall, use Windows **Settings** → **Apps**.
 
-Программа обновляется сама: проверяет новую версию на GitHub и ставит её при следующем запуске. Во время сессии ничего не устанавливается, настройки сохраняются. Отключить: «Настройка» → «Обновления». О вас при этом ничего не отправляется, но GitHub, как любой сайт, видит IP-адрес.
+Marginel updates itself: it checks GitHub for a new version and installs it at the next start. Nothing is installed during a session, and your settings are kept. To turn this off: **Settings** → **Updates**. Nothing about you is sent, but GitHub sees your IP address, as any website does.
 
-## Первая настройка
+## First setup
 
-1. «Настройка» → «Модель»: выберите провайдера, вставьте API Key (для Ollama не нужен), нажмите «Загрузить модели» и выберите модель. Для скриншотов она должна понимать изображения.
-2. «Резервные модели»: добавьте одну или две, лучше у другого провайдера. Поле для его ключа появится там же, рядом кнопка «Получить ключ».
-3. «Звук»: нажмите «Загрузить модели» и выберите модель речи. Для Google Gemini подойдёт тот же ключ, отдельный не нужен. Для Groq и других сервисов поменяйте Base URL.
-4. На главной напишите свои указания, выберите краткость и язык, при желании добавьте файлы и нажмите «Начать сессию».
+1. **Settings** → **Model**: choose a provider, paste an API key (not needed for Ollama), click **Load models** and pick a model. To answer questions about screenshots, it must understand images.
+2. **Fallback models**: add one or two, preferably from another provider. The field for its key appears in the same place, with a **Get a key** button next to it.
+3. **Audio**: click **Load models** and pick a speech model. For Google Gemini the same key works. For Groq and other services, change the Base URL.
+4. On the **Home** screen, write your own instructions, choose the answer length and language, add files if you like, and click **Start session**.
 
-Изменения сохраняются сразу. Язык интерфейса меняется там же, в разделе «Окно»: программа перезапустится сама, а если идёт сессия, язык сменится при следующем запуске.
+Changes are saved right away. The interface language is under **Settings** → **Window**: the app restarts by itself, or switches at the next start if a session is running.
 
-## Скорость ответа
+## Answer speed
 
-Почти всё ожидание — это размышление модели. По умолчанию программа просит её думать как можно меньше («Настройка» → «Модель» → «Размышление»). Для сложных задач поставьте «Средне». Сколько ждали первых слов, написано рядом с именем модели.
+Most of the wait is the model thinking. By default Marginel asks it to think as little as possible (**Settings** → **Model** → **Reasoning**). Raise the level for hard problems. The time to the first words is shown next to the model name.
 
-## Что умеет
+## Features
 
-- **Суфлёр.** Окно сворачивается в узкую полоску вверху экрана, под камерой, и ответ прокручивается сам. Скорость меняет колесо мыши, пауза — пробел после щелчка по полоске. Обычная скорость и размер полоски — в «Настройке».
-- **Управление голосом.** Скажите «Компьютер», затем команду: «сними экран», «включи суфлёр», «быстрее», «скорость 150», «следующий ответ», «скопируй код». Любые другие слова станут вопросом. Команды понимаются на русском, казахском и английском, полный список — в «Помощи», обращение меняется в «Настройке». Нужна модель речи из раздела «Звук». Пока режим включён, фразы с микрофона уходят на распознавание, поэтому расходуется его лимит; сказанное не программе не сохраняется, если в «Звуке» не выбран микрофон.
-- **Автовыбор модели.** Быстрая модель отвечает на текст и услышанное, умная — на снимки экрана и на вопросы, заданные вслед за снимком. Умную можно включить вручную кнопкой со звездой. Быстрой модели снимки не отправляются. Включается в «Настройке» → «Автовыбор модели»; если выключен, везде одна модель.
-- **Резервные модели.** При лимите (429), таймауте или другом сбое тот же вопрос уходит следующей модели. Сбойная отдыхает около минуты или столько, сколько попросил сервер.
-- **Несколько снимков.** До трёх в одном вопросе. Они остаются в памяти разговора, поэтому можно уточнять.
-- **Буфер обмена.** Скопированный во время сессии текст ждёт в памяти и уходит модели только по клавише. Копии, помеченные менеджером паролей, пропускаются.
-- **Материалы.** PDF, DOCX, TXT, MD. Небольшие уходят целиком, из больших выбираются подходящие фрагменты. Поиск идёт по словам и на вашем компьютере. Сканы читает распознавание, встроенное в Windows, без отправки в сеть; нужен установленный в Windows язык документа.
-- **Звук.** Компьютер, микрофон или оба. При смене наушников захват переключается сам.
-- **Запись сессии.** После завершения в папке `Документы\Marginel` появляется файл .md с ответами, расшифровкой и итогом.
+- **Teleprompter.** The window folds into a narrow strip at the top of the screen, under the camera, and the answer scrolls by itself. The mouse wheel changes the speed; click the strip and press Space to pause. The usual speed and the strip size are in Settings.
+- **Voice control.** Say “Computer”, then a command: “look at the screen”, “open the teleprompter”, “faster”, “speed 150”, “next answer”, “copy the code”. Any other words become a question. Commands work in English, Russian and Kazakh; the full list is in Help, and the call word can be changed in Settings. It needs a speech model from the Audio section. While voice control is on, microphone phrases are sent to speech recognition and use up its limit. Speech not addressed to the app is not saved, unless the microphone is selected in Audio.
+- **Model routing.** A fast model answers text and speech; a smart one answers screenshots and the questions that follow them. The star button switches to the smart model by hand. Screenshots are never sent to the fast model. Turn it on in **Settings** → **Model routing**; when it is off, one model does everything.
+- **Fallback models.** On a rate limit (429), a timeout or another failure, the same question goes to the next model. The failed one rests for about a minute, or for as long as the server asked.
+- **Several screenshots.** Up to three in one question. They stay in the conversation, so you can ask follow-up questions.
+- **Clipboard.** Text copied during a session waits in memory and is sent to the model only when you press the hotkey. Copies marked by a password manager are skipped.
+- **Materials.** PDF, DOCX, TXT, MD. Small files are sent whole; from large ones, the relevant fragments are picked. The search is by words and runs on your computer. Scans are read offline by the text recognition built into Windows; the document's language must be installed in Windows.
+- **Audio.** Computer sound, microphone or both. When you change headphones, capture switches by itself.
+- **Session record.** After a session, an .md file with the answers, transcript and summary appears in `Documents\Marginel`.
 
-## Горячие клавиши
+## Hotkeys
 
-| Клавиши | Действие |
+| Keys | Action |
 |---|---|
-| Ctrl+\ | Показать или скрыть окна |
-| Ctrl+Shift+S | Снять экран и отправить вместе с накопленными снимками |
-| Ctrl+Alt+S | Добавить снимок, не отправляя |
-| Ctrl+Alt+V | Разобрать скопированный текст |
-| Ctrl+Alt+A | Напечатать вопрос |
-| Ctrl+Shift+L | Слушать звук |
-| Ctrl+Alt+M | Управлять голосом |
-| Ctrl+Alt+D | Я договорил: выполнить сказанное, не дожидаясь паузы |
-| Ctrl+Shift+C | Клики сквозь окно |
-| Ctrl+Alt+Enter | Размер окна |
-| Ctrl+Shift+T | Суфлёр: полоска вверху экрана |
-| Ctrl+Shift+Space | Пауза суфлёра |
-| Ctrl+Alt+Left / Right | Предыдущий / следующий ответ; в суфлёре — медленнее / быстрее |
-| Ctrl+Alt+PageUp / PageDown | Листать ответ |
-| Ctrl+Alt+C | Скопировать код; повторно — следующий блок |
-| Ctrl+Alt+Up / Down | Менее / более прозрачно. То же: Ctrl + колесо над окном сессии или кнопка с полукругом в нём |
-| Ctrl+Alt+Shift+стрелки | Подвинуть окно |
-| Ctrl+Alt+Backspace | Стереть разговор с экрана и скрыть окна |
+| Ctrl+\ | Show or hide the windows |
+| Ctrl+Shift+S | Capture the screen and send it with the screenshots added so far |
+| Ctrl+Alt+S | Add a screenshot without sending |
+| Ctrl+Alt+V | Explain the copied text |
+| Ctrl+Alt+A | Type a question |
+| Ctrl+Shift+L | Listen to audio |
+| Ctrl+Alt+M | Voice control |
+| Ctrl+Alt+D | Done speaking: carry out what was said without waiting for a pause |
+| Ctrl+Shift+C | Click-through |
+| Ctrl+Alt+Enter | Window size |
+| Ctrl+Shift+T | Teleprompter: a strip at the top of the screen |
+| Ctrl+Shift+Space | Pause the teleprompter |
+| Ctrl+Alt+Left / Right | Previous / next answer; in the teleprompter, slower / faster |
+| Ctrl+Alt+PageUp / PageDown | Scroll the answer |
+| Ctrl+Alt+C | Copy the code; press again for the next block |
+| Ctrl+Alt+Up / Down | Less / more transparent. Also: Ctrl + mouse wheel over the session window, or its half-circle button |
+| Ctrl+Alt+Shift+arrows | Move the window |
+| Ctrl+Alt+Backspace | Clear the conversation from the screen and hide the windows |
 
-Окно сессии — это чат: вся переписка идёт подряд, под ответом есть кнопки «скопировать» и «ответить
-ещё раз». Размер меняет кнопка вверху или двойной щелчок по верхней полоске, точный размер — уголок
-справа внизу. Shift+Enter переносит строку.
+The session window is a chat: the whole conversation runs in one column, with copy and answer-again buttons under each answer. The button at the top or a double click on the top bar changes the size; drag the bottom right corner for an exact one. Shift+Enter starts a new line.
 
-Enter в пустом поле отправляет накопленные снимки или отвечает на услышанное.
+Enter in an empty field sends the added screenshots or answers what was heard.
 
-Пока приложение запущено, эти сочетания не доходят до других программ. Изменить их можно в «Настройке».
+While Marginel is running, these key combinations do not reach other programs. You can change them in Settings.
 
-## Что остаётся видимым
+## What stays visible
 
-- Скрыты все окна, списки и подсказки. **Значок в трее виден** в записи всего экрана; уберите его в скрытые значки Windows.
-- Процесс виден в диспетчере задач. Приложение его не маскирует.
-- Съёмка камерой и некоторые программы захвата защиту обходят. Проверьте свою программу заранее: «Помощь» → «Проверить».
+- All windows, lists and tooltips are hidden from capture. **The tray icon is visible** in a recording of the whole screen; move it to the hidden icons in Windows.
+- The process is visible in Task Manager. The app does not disguise it.
+- A camera and some capture programs get around the protection. Test your program beforehand: **Help** → **Check**.
 
-## Данные
+## Your data
 
-- Вопросы, снимки, фразы разговора и фрагменты материалов уходят выбранному провайдеру. Если он не ответил, то же самое получает резервный. В облачном режиме уходит и звук. Итог сессии — ещё один запрос.
-- Вопросы, ответы и расшифровка хранятся открытым текстом на вашем компьютере, в папках из раздела «Установка». Снимки и звук не сохраняются. Отключение истории в «Настройке» отключает и файлы .md. «Стереть» убирает разговор с экрана, но не из этих папок; удаление на экране «История» не трогает файлы .md.
-- Запись и расшифровка чужой речи во многих странах требуют согласия, а на экзаменах и собеседованиях такие помощники часто запрещены. Соблюдение правил — на вас.
+- Questions, screenshots, phrases from the conversation and fragments of materials go to the provider you chose. If it does not answer, the fallback one receives the same. With cloud speech recognition, audio is sent too. The session summary is one more request.
+- Questions, answers and transcripts are stored as plain text on your computer, in the folders listed under Installation. Screenshots and audio are not saved. Turning history off in Settings also turns off the .md files. Clearing the conversation removes it from the screen but not from these folders; deleting on the History screen does not touch the .md files.
+- In many countries, recording and transcribing other people requires their consent, and assistants like this are often forbidden in exams and interviews. Following the rules is up to you.
 
-## Если что-то не работает
+## Troubleshooting
 
-- **Голос не замечает, что вы договорили:** нажмите Ctrl+Alt+D.
-- **Речь не распознаётся:** уменьшите «Порог громкости». Если фразы не заканчиваются из-за фонового шума, увеличьте его.
-- **Ответы дублируют ваши слова:** с микрофоном нужны наушники, иначе он слышит и собеседника.
-- **Ошибка 429:** добавьте резервную модель или отключите автоответ после каждой фразы.
-- **Внутренняя ошибка:** подробности в `%LOCALAPPDATA%\Marginel\app.log`.
+- **Voice control doesn't notice that you finished:** press Ctrl+Alt+D.
+- **Speech is not recognized:** lower the **Volume threshold**. If phrases don't end because of background noise, raise it.
+- **Answers repeat your own words:** use headphones with the microphone, otherwise it hears the other person too.
+- **Error 429:** add a fallback model or turn off automatic answers after every phrase.
+- **Internal error:** see `%LOCALAPPDATA%\Marginel\app.log` for details.
 
-## Запуск из исходного кода
+## Running from source
 
-Для тех, кто не хочет ставить готовую программу. Нужен Python 3.10+. В PowerShell, из папки проекта:
+For those who would rather not install the ready-made app. Requires Python 3.10+. In PowerShell, from the project folder:
 
 ```powershell
 python -m venv .venv
@@ -98,12 +98,12 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-Настройки и история при таком запуске лежат в папке проекта. Только здесь доступно распознавание речи без отправки в сеть, модель скачается при первом использовании:
+Settings and history are then kept in the project folder. Offline speech recognition is available only this way; the model is downloaded on first use:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install faster-whisper
 ```
 
-## Лицензия
+## License
 
-[GPL-3.0](LICENSE). Код можно использовать, менять и распространять, но изменённые версии при распространении должны оставаться открытыми под той же лицензией.
+[GPL-3.0](LICENSE). You may use, change and share the code, but modified versions you distribute must stay open under the same license.
