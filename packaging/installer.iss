@@ -8,7 +8,7 @@ AppId={{6F0E3E0B-6C55-4E0C-9B0B-0C5C1C7F2A41}
 AppName=Marginel
 AppVersion={#AppVersion}
 AppPublisher=Marginel
-AppPublisherURL=https://github.com/iskander-code/marginel
+AppPublisherURL=https://github.com/storm98320/marginel
 ; Ставится только для текущего пользователя, права администратора не нужны.
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Marginel

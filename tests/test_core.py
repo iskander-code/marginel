@@ -308,10 +308,9 @@ class UpdateTest(Files):
             def do_GET(self):
                 test.hits.append(self.path)
                 name = f"Marginel-Setup-{test.tag[1:]}.exe"
-                data = test.body if self.path.startswith("/files/") else json.dumps({
+                data = test.body if self.path == "/assets/7" else json.dumps({
                     "tag_name": test.tag,
-                    "assets": [{"name": name, "digest": test.digest,
-                                "browser_download_url": f"{test.source}{name}"}],
+                    "assets": [{"name": name, "digest": test.digest, "id": test.asset}],
                 }).encode()
                 self.send_response(200)
                 self.send_header("content-length", str(len(data)))
@@ -319,14 +318,13 @@ class UpdateTest(Files):
                 self.wfile.write(data)
 
         self.hits: list[str] = []
+        self.asset = 7
         server = ThreadingHTTPServer(("127.0.0.1", 0), Release)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         root = f"http://127.0.0.1:{server.server_port}"
-        self.source = f"{root}/files/"
-        for name, value in (("LATEST", f"{root}/latest"), ("FILES", self.source),
-                            ("FOLDER", self.dir / "updates")):
+        for name, value in (("RELEASES", root), ("FOLDER", self.dir / "updates")):
             patch = mock.patch.object(updates, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -337,7 +335,7 @@ class UpdateTest(Files):
         info = updates.pending()
         self.assertEqual((started, info["tried"]), (["99.0.1"], False))
         updates.fetch(started.append)
-        self.assertEqual(sum(h.startswith("/files/") for h in self.hits), 1)
+        self.assertEqual(sum(h.startswith("/assets/") for h in self.hits), 1)
         with mock.patch.object(updates.subprocess, "Popen") as run:
             self.assertTrue(updates.install(info))
         self.assertIn("/RELAUNCH=1", run.call_args[0][0])
@@ -351,7 +349,7 @@ class UpdateTest(Files):
         self.digest = ""
         with self.assertRaises(ValueError):
             updates.fetch(lambda _v: None)
-        self.digest, self.source = "sha256:" + "0" * 64, "https://example.com/"
+        self.digest, self.asset = "sha256:" + "0" * 64, "7/../../other"
         with self.assertRaises(ValueError):
             updates.fetch(lambda _v: None)
 

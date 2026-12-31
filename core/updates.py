@@ -23,8 +23,8 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from core.config import APP_VERSION, DATA_DIR, FROZEN
 from core.i18n import t
 
-LATEST = "https://api.github.com/repos/iskander-code/marginel/releases/latest"
-FILES = "https://github.com/iskander-code/marginel/releases/download/"
+# Номер проекта на GitHub постоянный. Имя владельца можно сменить, а старое может занять чужой.
+RELEASES = "https://api.github.com/repositories/1519215481/releases"
 FOLDER = DATA_DIR / "updates"
 MAX_BYTES = 300_000_000
 FIRST_CHECK = 15_000            # мс: не мешать запуску
@@ -96,7 +96,7 @@ def _write(info: dict) -> None:
 def fetch(started: Callable[[str], None]) -> str:
     """Скачивает новую версию, если она есть. Возвращает её номер или пустую строку."""
     with httpx.Client(timeout=30, follow_redirects=True) as client:
-        reply = client.get(LATEST)
+        reply = client.get(f"{RELEASES}/latest")
         reply.raise_for_status()
         release = reply.json()
         numbers = _numbers(release["tag_name"])
@@ -108,12 +108,16 @@ def fetch(started: Callable[[str], None]) -> str:
         name = f"Marginel-Setup-{version}.exe"
         asset = next((a for a in release["assets"] if a["name"] == name), None)
         digest = (asset or {}).get("digest") or ""
-        if not digest.startswith("sha256:") or not asset["browser_download_url"].startswith(FILES):
+        if not digest.startswith("sha256:") or not isinstance(asset["id"], int):
             raise ValueError(f"no verifiable installer in {release['tag_name']}")
         started(version)
         FOLDER.mkdir(parents=True, exist_ok=True)
         part, size, found = FOLDER / "download.part", 0, hashlib.sha256()
-        with client.stream("GET", asset["browser_download_url"]) as stream, open(part, "wb") as out:
+        request = client.stream(
+            "GET", f"{RELEASES}/assets/{asset['id']}",
+            headers={"accept": "application/octet-stream"},  # сам файл, а не его описание
+        )
+        with request as stream, open(part, "wb") as out:
             stream.raise_for_status()
             for block in stream.iter_bytes(1 << 16):
                 size += len(block)
