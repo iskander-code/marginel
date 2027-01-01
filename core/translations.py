@@ -111,8 +111,6 @@ ENGLISH: dict[str, str] = {
         "Transparency {0}%",
     "Клики проходят сквозь окно. Вернуть: {0}":
         "Clicks pass through the window. To undo: {0}",
-    "{0} с":
-        "{0} s",
     " {0} из {1}":
         " {0} of {1}",
     "Код{0} скопирован":
@@ -149,8 +147,6 @@ ENGLISH: dict[str, str] = {
         "{0}Summary added.",
     "{0}Итог не получен: {1}":
         "{0}No summary: {1}",
-    "{0} подключён, выберите модель":
-        "{0} is connected, choose a model",
     "Ответ скопирован":
         "Answer copied",
     "Скриншот не получен: {0}":
@@ -267,8 +263,6 @@ ENGLISH: dict[str, str] = {
         " Wait a moment and try again.",
     "Слишком много запросов или исчерпана квота (429).":
         "Too many requests or the quota is used up (429).",
-    "Ключ не принят ({0}). Проверьте API Key в настройках.":
-        "The key was not accepted ({0}). Check the API Key in Settings.",
     "Неожиданный формат списка моделей.":
         "Unexpected model list format.",
     "Не выбрана модель распознавания (Настройки → Звук).":
@@ -279,8 +273,6 @@ ENGLISH: dict[str, str] = {
         "The server returned something other than JSON. Check the Base URL.",
     "Неожиданный ответ сервиса распознавания.":
         "Unexpected response from the recognition service.",
-    "Не выбрана модель. Откройте настройки и укажите Model ID.":
-        "No model selected. Open Settings and enter a Model ID.",
     "Модель или адрес не найдены (404). Возможно, модель сняли с поддержки: нажмите «Загрузить модели» в настройках и выберите другую.":
         "Model or address not found (404). The model may have been retired: click “Load models” in Settings and choose another.",
     "у основной модели пауза после сбоя":
@@ -319,36 +311,22 @@ ENGLISH: dict[str, str] = {
         "Help",
     "Скрыть. Программа останется в трее":
         "Hide. The app stays in the tray",
-    "Клики сквозь окно. Вернуть можно только горячей клавишей":
-        "Click through the window. Only a hotkey turns this off",
-    "Прозрачность. Ещё можно Ctrl + колесо мыши":
-        "Transparency. Ctrl + mouse wheel works too",
     "Скрыть":
         "Hide",
-    "Начать разговор заново":
-        "Start the conversation over",
     "Думаю…":
         "Thinking…",
     "Прозрачность":
         "Transparency",
     "Спросить…":
         "Ask…",
-    "Слушаю системный звук":
-        "Listening to system audio",
-    "Слушать системный звук":
-        "Listen to system audio",
     "Убрать {0}":
         "Remove {0}",
     "Нажмите сочетание… Esc — отмена":
         "Press a shortcut… Esc to cancel",
     "Убрать":
         "Remove",
-    "Изменения сохраняются сразу.":
-        "Changes are saved right away.",
     "Модель":
         "Model",
-    "Подходит любой сервис с OpenAI-совместимым API.":
-        "Any service with an OpenAI-compatible API works.",
     "Загрузить модели":
         "Load models",
     "Провайдер":
@@ -361,14 +339,6 @@ ENGLISH: dict[str, str] = {
         "If the main model hits a limit or does not answer, the question goes to a fallback. A different provider is safer: then one service going down does not stop you.",
     "Ждать ответа":
         "Wait for an answer",
-    "Сессия":
-        "Session",
-    "Сохранять историю на этом компьютере":
-        "Keep history on this computer",
-    "После сессии сохранять запись в файл .md":
-        "Save an .md file after each session",
-    "Добавлять итог (ещё один запрос к модели)":
-        "Add a summary (one more request to the model)",
     "Выбрать":
         "Choose",
     "Замечать скопированный текст во время сессии":
@@ -377,34 +347,24 @@ ENGLISH: dict[str, str] = {
         "The one with the cursor",
     "Папка для файлов":
         "Folder for files",
-    "Буфер обмена":
-        "Clipboard",
     "Снимать монитор":
         "Monitor to capture",
     "Чёткость снимка":
         "Screenshot quality",
     "Окно":
         "Window",
-    "Маскировка: мелкий приглушённый текст без рамок":
-        "Low-profile mode: small dim text without borders",
     "Скрывать окна {0} от записи экрана":
         "Hide {0} windows from screen recording",
     "Размер шрифта":
         "Font size",
     "Звук":
         "Audio",
-    "Автоответ приходит только на звук компьютера. Ваши фразы с микрофона дают контекст. С микрофоном используйте наушники, иначе он услышит и собеседника.":
-        "Automatic answers react only to computer audio. What you say into the microphone gives context. Use headphones with the microphone, or it will hear the other person too.",
     "Основное устройство Windows":
         "Default Windows device",
     "Облачное":
         "Cloud",
     "Пусто — ключ провайдера с тем же адресом":
         "Empty: use the key of the provider with the same address",
-    "Начинать слушать вместе с сессией":
-        "Start listening with the session",
-    "Отвечать автоматически после каждой фразы":
-        "Answer automatically after each phrase",
     "Источник":
         "Source",
     "Устройство":
@@ -421,8 +381,6 @@ ENGLISH: dict[str, str] = {
         "Phrases in context",
     "Горячие клавиши":
         "Hotkeys",
-    "Нажмите на сочетание, чтобы заменить его.":
-        "Click a shortcut to change it.",
     "Загружаю список…":
         "Loading the list…",
     "Моделей: {0}. Выберите из списка или впишите ID.":
@@ -485,8 +443,6 @@ ENGLISH: dict[str, str] = {
         "The picture could not be taken.",
     "Windows скрывает окна {0}. На снимке видно то, что под ними.":
         "Windows hides the {0} windows. The picture shows what is under them.",
-    "Защита выключена или не сработала: окно видно в записи. Проверьте переключатель в настройке, раздел «Окно».":
-        "The protection is off or did not work: the window is visible in recordings. Check the switch in Settings, section “Window”.",
     "Удалить всю историю":
         "Delete all history",
     "Удалить без возврата?":
@@ -519,14 +475,6 @@ ENGLISH: dict[str, str] = {
         "Your own instructions (optional). For example: I am a Python developer, answer with code examples",
     "Свои указания":
         "Your own instructions",
-    "Язык":
-        "Language",
-    "Системный промпт":
-        "System prompt",
-    "Ответ":
-        "Answer",
-    "Добавить файлы":
-        "Add files",
     "Начать сессию":
         "Start session",
     "Завершить":
@@ -535,8 +483,6 @@ ENGLISH: dict[str, str] = {
         "Materials",
     "Документы ({0})":
         "Documents ({0})",
-    "PDF, DOCX, TXT или MD, в том числе сканы. Подходящие фрагменты уйдут модели с вопросом.":
-        "PDF, DOCX, TXT or MD, including scans. Matching parts are sent to the model with your question.",
     "Вернуться к сессии":
         "Return to session",
     "Сессия идёт":
@@ -573,8 +519,6 @@ ENGLISH: dict[str, str] = {
         "Updates",
     "Установлена версия {0}.":
         "Installed version: {0}.",
-    "Скачивать новые версии и ставить при запуске":
-        "Download new versions and install them at startup",
     "Проверить сейчас":
         "Check now",
     "Скопировать ответ":
@@ -603,10 +547,6 @@ ENGLISH: dict[str, str] = {
         "Teleprompter",
     "Пауза суфлёра":
         "Pause teleprompter",
-    "резерв":
-        "fallback",
-    "Суфлёр: полоска вверху экрана":
-        "Teleprompter: a strip at the top of the screen",
     "Отвечать умной моделью":
         "Answer with the smart model",
     "Здесь появится ответ":
@@ -617,22 +557,12 @@ ENGLISH: dict[str, str] = {
         "Leave the teleprompter",
     "{0} слов/мин":
         "{0} wpm",
-    "Продолжить (пробел)":
-        "Resume (Space)",
-    "Пауза (пробел)":
-        "Pause (Space)",
     " точек":
         " px",
     " слов/мин":
         " wpm",
     "Автовыбор модели":
         "Model routing",
-    "Быстрая отвечает на текст и услышанное, умная — на снимки экрана. Умную можно включить и вручную, кнопкой со звездой в окне сессии. Если модель упёрлась в лимит или молчит, отвечает резервная из раздела ниже.":
-        "The fast model answers text and heard speech, the smart one answers screenshots. You can also turn the smart one on by hand with the star button in the session window. If a model hits its limit or stays silent, a fallback from the section below answers.",
-    "Smart Routing: подбирать модель под задачу":
-        "Smart Routing: pick the model for the task",
-    "Обычная скорость":
-        "Default speed",
     "Ширина полоски":
         "Strip width",
     "Высота полоски":
@@ -649,8 +579,6 @@ ENGLISH: dict[str, str] = {
         "Say: “{0}, {1}”",
     "Управление голосом выключено":
         "Voice control is off",
-    "Голос: {0}. Откройте «Настройка» → «Звук».":
-        "Voice: {0}. Open Settings → Sound.",
     "Команда: {0}":
         "Command: {0}",
     "Пока не на что отвечать":
@@ -661,8 +589,6 @@ ENGLISH: dict[str, str] = {
         "Turn off voice control",
     "Управление голосом":
         "Voice control",
-    "Включать вместе с сессией":
-        "Turn on with the session",
     "Обращение":
         "Call word",
     "Голосовые команды":
@@ -725,12 +651,6 @@ ENGLISH: dict[str, str] = {
         "Page not read: {0}",
     "Ответ без поиска: {0}":
         "Answered without search: {0}",
-    "Начните фразу с обращения и сразу, без паузы, скажите команду или вопрос. Если слово часто звучит в разговоре и мешает, впишите своё. Список команд — в «Помощи». Пока режим включён, фразы с микрофона уходят на распознавание, выбранное в разделе «Звук».":
-        "Start with the call word and say a command or a question right after it, without a pause. If the word comes up often in your conversations and gets in the way, enter your own. The commands are listed in Help. While this mode is on, microphone phrases go to the speech recognition chosen in the Audio section.",
-    "Перед ответом программа ищет по вашему вопросу и показывает источники. Включается глобусом в окне сессии. Текст вопроса, а при включённом звуке и услышанная фраза, уходит выбранному поисковику.":
-        "Before answering, the app searches for your question and shows the sources. Turn it on with the globe in the session window. The text of the question, and the phrase heard if audio is on, goes to the chosen search engine.",
-    "Включать в начале сессии":
-        "Turn on when a session starts",
     "Читать страницы по ссылкам из вопроса":
         "Read pages linked in the question",
     "Поисковик":
@@ -743,8 +663,6 @@ ENGLISH: dict[str, str] = {
         "Show as scrolling text",
     "Показывать фразами":
         "Show phrase by phrase",
-    "Полоска вверху экрана, под камерой. Чтобы глаза не бегали по строке, выберите узкую колонку или короткие фразы. Скорость меняет колесо мыши над полоской, размер букв зависит от её высоты.":
-        "A strip at the top of the screen, under the camera. To keep your eyes still, choose a narrow column or short phrases. The mouse wheel over the strip changes the speed; the letter size depends on the strip height.",
     "Прокрутка":
         "Scrolling",
     "Короткие фразы по 2–4 слова":
@@ -753,18 +671,12 @@ ENGLISH: dict[str, str] = {
         "Full strip",
     "{0}, около 3 слов в строке":
         "{0}, about 3 words per line",
-    "Крупные буквы: видно с вытянутой руки":
-        "Large letters: readable at arm's length",
     "Показ":
         "Display",
     "Ширина текста":
         "Text width",
     "Отступ сверху":
         "Gap from the top",
-    "Экономия ресурсов: для слабого ноутбука и работы от батареи":
-        "Save resources: for a slow laptop or battery power",
-    "Без анимаций и бликов, суфлёр обновляется реже, снимки экрана легче. Мелкий текст на снимках модель может разобрать хуже.":
-        "No animations or highlights, the teleprompter refreshes less often, screenshots are smaller. The model may read small text in screenshots less accurately.",
     "В Google Scholar":
         "In Google Scholar",
     "Все":
@@ -777,26 +689,18 @@ ENGLISH: dict[str, str] = {
         "Preparing materials: {0} of {1}…",
     "Готово, фрагментов: {0}. Модель: {1}.":
         "Ready, fragments: {0}. Model: {1}.",
-    "Если камера не по центру экрана: минус сдвигает влево, плюс вправо. Полоску можно двигать и клавишами, которыми двигают окно.":
-        "If the camera is not in the middle of the screen: minus moves left, plus moves right. The window-moving keys move the strip too.",
     "Искать и по смыслу":
         "Also search by meaning",
     "Ищу статьи…":
         "Looking for papers…",
-    "К вопросу добавляются подходящие фрагменты прошлых записей, они уходят модели. При поиске по смыслу все записи из папки уходят и провайдеру эмбеддингов.":
-        "Matching fragments of past records are added to the question and go to the model. With search by meaning, all records in the folder also go to the embeddings provider.",
     "Как у основной модели":
         "Same as the main model",
     "Каталог":
         "Catalogue",
     "Материалы небольшие и уходят целиком: искать в них не нужно.":
         "The materials are small and are sent whole: no search is needed.",
-    "Место и ширина хранятся отдельно для каждого профиля: сделайте по одному на каждую камеру.":
-        "Position and width are kept separately for each profile: set up one per camera.",
     "Монитор":
         "Monitor",
-    "Название":
-        "Name",
     "Научный поиск включён":
         "Scholar search is on",
     "Научный поиск выключен":
@@ -807,20 +711,14 @@ ENGLISH: dict[str, str] = {
         "Scholar search: {0}",
     "Не следить за голосом":
         "Stop following the voice",
-    "Обычно фрагменты ищутся по словам и на этом компьютере. Поиск по смыслу находит и то, что сказано другими словами, но для него все фрагменты больших файлов уходят выбранному провайдеру, а потом и каждый вопрос.":
-        "Normally fragments are found by words, on this computer. Search by meaning also finds what is said in other words, but it sends every fragment of large files, and then each question, to the chosen provider.",
     "Ответ без научного поиска: {0}":
         "Answered without scholar search: {0}",
-    "Перед ответом программа ищет статьи по вашему вопросу и просит модель ссылаться только на найденное. Включается шапочкой в окне сессии. Текст вопроса, а при включённом звуке и услышанная фраза, уходит выбранному каталогу. На английском находится больше.":
-        "Before answering, the app looks for papers on your question and asks the model to cite only what was found. Turn it on with the cap icon in the session window. The text of the question and, with sound on, the heard phrase go to the chosen catalogue. English finds more.",
     "Поиск по смыслу не ответил, ищу по словам":
         "Search by meaning did not respond, searching by words",
     "Поиск по смыслу: {0}. Остальное ищется по словам.":
         "Search by meaning: {0}. The rest is searched by words.",
     "Пока искать негде: добавьте файлы на главной странице.":
         "Nothing to search yet: add files on the home page.",
-    "Пока открыт суфлёр, микрофон слушает чтение, и фразы уходят на распознавание из раздела «Звук». Замолчите — текст остановится. Если распознавания нет, текст едет с обычной скоростью.":
-        "While the teleprompter is open, the microphone listens to you reading, and phrases go to the recognition chosen in “Sound”. Stop talking and the text stops. Without recognition the text moves at its normal speed.",
     "Последние {0} лет":
         "Last {0} years",
     "Прокручивать за голосом":
@@ -847,8 +745,6 @@ ENGLISH: dict[str, str] = {
         "Where the session window is",
     "У этого провайдера не указан адрес или ключ.":
         "This provider has no address or key set.",
-    "Учитывать прошлые сессии (файлы .md из папки записей)":
-        "Use past sessions (.md files from the records folder)",
     "Цитата скопирована":
         "Citation copied",
     "каталог не ответил вовремя":
@@ -883,6 +779,166 @@ ENGLISH: dict[str, str] = {
         "External monitor",
     "Запасной":
         "Spare",
+    "Звук и голос": "Audio and voice",
+    "Поиск и файлы": "Search and files",
+    "Окно и клавиши": "Window and keys",
+    "Система": "System",
+    "резервная {0}": "fallback {0}",
+    "первые слова через {0} с": "first words in {0} s",
+    "из файлов: {0}": "from files: {0}",
+    "Остался один шаг: укажите адрес сервиса.": "One step left: enter the service address.",
+    "Указать адрес": "Enter address",
+    "Голос: {0}. Откройте «Настройка» → «Звук и голос».":
+        "Voice: {0}. Open Settings → Audio and voice.",
+    "ответ через {0} с": "answered in {0} s",
+    "Остался один шаг: добавьте API-ключ.": "One step left: add an API key.",
+    "Добавить ключ": "Add key",
+    "{0}: выберите модель": "{0}: choose a model",
+    "Остался один шаг: выберите модель.": "One step left: choose a model.",
+    "Выбрать модель": "Choose model",
+    "Клики проходят сквозь окно": "Clicks go through the window",
+    "Прозрачность (Ctrl + колесо мыши)": "Transparency (Ctrl + mouse wheel)",
+    "Ещё": "More",
+    "Отвечает умная модель. Нажмите, чтобы выключить":
+        "The smart model answers. Click to turn it off",
+    "Новый разговор": "New conversation",
+    "Отвечаю": "Answering",
+    "Жду команду голосом": "Waiting for a voice command",
+    "Слушаю разговор": "Listening",
+    "Не слушать звук": "Stop listening",
+    "Длина ответа": "Answer length",
+    "Продолжить": "Resume",
+    "Пауза": "Pause",
+    "Дополнительно": "Advanced",
+    "Кто отвечает на вопросы. Выберите сервис, вставьте ключ и загрузите список моделей.":
+        "Who answers your questions. Choose a service, paste the key and load the list of models.",
+    "API-ключ": "API key",
+    "Чем меньше, тем быстрее первые слова ответа":
+        "The less it thinks, the sooner the first words come",
+    "Адрес сервиса. Меняйте, только если он свой: подходит любой OpenAI-совместимый":
+        "Service address. Change it only for your own one: any OpenAI-compatible service works",
+    "Сколько ждать первых слов, прежде чем спросить резервную":
+        "How long to wait for the first words before asking the fallback",
+    "Умную модель можно включить и вручную: кнопка с тремя точками в окне сессии.":
+        "You can also turn the smart model on yourself: the three-dot button in the session window.",
+    "Подбирать модель под задачу": "Pick the model for the task",
+    "Быстрая отвечает на текст и речь, умная разбирает снимки экрана":
+        "The fast one answers text and speech, the smart one reads screenshots",
+    "История и записи": "History and records",
+    "Хранятся только на этом компьютере.": "Kept on this computer only.",
+    "Сохранять историю": "Keep history",
+    "Сохранять запись сессии в файл": "Save the session to a file",
+    "Добавлять итог": "Add a summary",
+    "Прошлые вопросы и ответы видны на экране «История»":
+        "Past questions and answers are on the History screen",
+    "Ответы и расшифровка разговора в формате .md": "Answers and the transcript as an .md file",
+    "Краткий вывод в конце записи, ещё один запрос к модели":
+        "A short conclusion at the end of the record, one more request to the model",
+    "Текст ждёт в памяти и уходит модели только по вашей команде":
+        "The text waits in memory and goes to the model only when you say so",
+    "Экономия ресурсов": "Save resources",
+    "Окна не видны в Zoom, Teams и на записи. Проверить можно в «Помощи»":
+        "The windows are not visible in Zoom, Teams or recordings. Check it in Help",
+    "Для слабого ноутбука: без анимаций, снимки экрана менее чёткие":
+        "For a slow laptop: no animations, less detailed screenshots",
+    "Мелкий приглушённый текст без рамок, незаметный со стороны":
+        "Small muted text without frames, hard to notice from aside",
+    "Ответ едет полоской вверху экрана, под камерой, и взгляд остаётся на собеседнике.":
+        "The answer moves in a strip at the top of the screen, under the camera, so you keep eye contact.",
+    "Крупные буквы": "Large letters",
+    "Начинать сессию с суфлёра": "Start the session with the teleprompter",
+    "Вы читаете, и текст едет; вы молчите, и он стоит. Звук с микрофона уходит на распознавание":
+        "The text moves while you read and stops when you pause. Microphone audio goes to speech recognition",
+    "Видно с вытянутой руки": "Readable at arm's length",
+    "Короткие фразы сменяются на одном месте, и глаза не бегают":
+        "Short phrases change in one place, so your eyes stay still",
+    "Скорость": "Speed",
+    "На ходу её меняет колесо мыши над полоской":
+        "Change it on the go with the mouse wheel over the strip",
+    "Узкая колонка держит взгляд у камеры": "A narrow column keeps your eyes near the camera",
+    "У каждой камеры свои монитор, место и ширина":
+        "Each camera has its own monitor, place and width",
+    "Название профиля": "Profile name",
+    "От неё зависит размер букв": "The letter size depends on it",
+    "Если камера не по центру: минус влево, плюс вправо":
+        "If the camera is off centre: minus is left, plus is right",
+    "Программа слышит разговор и отвечает на вопросы из него.":
+        "The app hears the conversation and answers questions from it.",
+    "Слушать с начала сессии": "Listen from the start of the session",
+    "Отвечать самой, без вашей команды": "Answer on its own, without your command",
+    "После каждой фразы собеседника. Ваши слова с микрофона ответа не вызывают":
+        "After each phrase of the other person. Your own words in the microphone do not trigger an answer",
+    "С микрофоном нужны наушники, иначе он услышит и собеседника":
+        "With a microphone use headphones, or it hears the other person too",
+    "Превращает речь в текст. Без неё программа не слышит":
+        "Turns speech into text. Without it the app cannot hear",
+    "Скачается при первом использовании": "Downloads on first use",
+    "Сервис распознавания может быть другим, чем у основной модели":
+        "Speech recognition can use a different service than the main model",
+    "Речь не слышна — уменьшите. Мешает шум — увеличьте":
+        "Speech is not heard: lower it. Noise gets in the way: raise it",
+    "Сколько последних фраз модель видит вместе с вопросом":
+        "How many recent phrases the model sees with the question",
+    "Скажите обращение и сразу, без паузы, команду или вопрос. Список команд — в «Помощи».":
+        "Say the call word and, without a pause, a command or a question. The commands are listed in Help.",
+    "Включать с начала сессии": "Turn on at the start of the session",
+    "Пока режим включён, фразы с микрофона уходят на распознавание":
+        "While it is on, microphone phrases go to speech recognition",
+    "Слово часто звучит в разговоре и мешает? Впишите своё":
+        "Does the word come up often and get in the way? Enter your own",
+    "Перед ответом программа ищет по вашему вопросу и показывает источники. Текст вопроса или услышанная фраза уходит поисковику.":
+        "Before answering, the app searches for your question and shows the sources. The question or the heard phrase goes to the search engine.",
+    "В окне сессии поиск включает и выключает глобус":
+        "In the session window the globe turns search on and off",
+    "Работает и без поиска, если в вопросе есть адрес страницы":
+        "Works without search too if the question has a page address",
+    "Перед ответом программа ищет статьи и просит модель ссылаться только на них. Текст вопроса или услышанная фраза уходит каталогу.":
+        "Before answering, the app finds papers and asks the model to cite only them. The question or the heard phrase goes to the catalogue.",
+    "В окне сессии его включает и выключает шапочка":
+        "In the session window the cap turns it on and off",
+    "Ключ не нужен. На английском находится больше": "No key needed. English finds more",
+    "Файлы добавляются на главной. Здесь — как искать в них ответ.":
+        "Files are added on the Home screen. Here you choose how to search them.",
+    "Учитывать прошлые сессии": "Use past sessions",
+    "Подходящие места из сохранённых записей уходят модели вместе с вопросом":
+        "Matching parts of saved records go to the model with the question",
+    "Находит и сказанное другими словами. Файлы, записи сессий и вопросы уходят сервису поиска":
+        "Finds things said in other words too. Files, session records and questions go to the search service",
+    "Сервис поиска": "Search service",
+    "Обновлять автоматически": "Update automatically",
+    "Новая версия скачается сама и поставится при следующем запуске":
+        "A new version downloads by itself and installs at the next start",
+    "Нажмите на сочетание, чтобы заменить его. Сочетания с одним Ctrl и стрелками работают, только пока окно сессии на экране, и не мешают другим программам, когда оно скрыто.":
+        "Click a shortcut to change it. Shortcuts with Ctrl alone or with arrows work only while the session window is on screen, so they do not get in the way of other programs when it is hidden.",
+    "Изменения сохраняются сразу": "Changes are saved at once",
+    "Защита выключена или не сработала: окно видно в записи. Проверьте переключатель в настройке, раздел «Окно и клавиши».":
+        "The protection is off or did not work: the window is visible in recordings. Check the switch in Settings, section “Window and keys”.",
+    "Как отвечать": "How to answer",
+    "Язык разговора": "Conversation language",
+    "Инструкции": "Instructions",
+    "Перетащите файлы сюда или нажмите, чтобы выбрать": "Drop files here or click to choose",
+    "PDF, DOCX, TXT, MD. Ответы будут опираться на них":
+        "PDF, DOCX, TXT, MD. Answers will be based on them",
+    "Распознавание речи": "Speech recognition",
+    "Не подходит: {0}. Нужны PDF, DOCX, TXT или MD.":
+        "Not suitable: {0}. Use PDF, DOCX, TXT or MD.",
+    "Включить на старте": "Turn on at start",
+    "Слышит разговор и отвечает на вопросы из него":
+        "Hears the conversation and answers questions from it",
+    "Перед ответом ищет свежие данные в интернете":
+        "Looks up fresh information on the web before answering",
+    "Статьи": "Papers",
+    "Перед ответом ищет научные статьи": "Finds research papers before answering",
+    "Ответ едет полоской у камеры, как у телеведущих":
+        "The answer moves in a strip near the camera, like on TV",
+    "Включится": "Will turn on",
+    "Выключено": "Off",
+    "Прикреплено: {0}": "Attached: {0}",
+    "Файлов пока нет": "No files yet",
+    "Ключ не принят ({0}). Проверьте API-ключ в настройках.":
+        "The key was not accepted ({0}). Check the API key in Settings.",
+    "Не выбрана модель. Откройте настройки и выберите её.":
+        "No model selected. Open Settings and choose one.",
 }
 
 KAZAKH: dict[str, str] = {
@@ -996,8 +1052,6 @@ KAZAKH: dict[str, str] = {
         "Мөлдірлік {0}%",
     "Клики проходят сквозь окно. Вернуть: {0}":
         "Басу терезе арқылы өтеді. Қайтару: {0}",
-    "{0} с":
-        "{0} с",
     " {0} из {1}":
         " {0}/{1}",
     "Код{0} скопирован":
@@ -1034,8 +1088,6 @@ KAZAKH: dict[str, str] = {
         "{0}Қорытынды қосылды.",
     "{0}Итог не получен: {1}":
         "{0}Қорытынды алынбады: {1}",
-    "{0} подключён, выберите модель":
-        "{0} қосылды, модельді таңдаңыз",
     "Ответ скопирован":
         "Жауап көшірілді",
     "Скриншот не получен: {0}":
@@ -1152,8 +1204,6 @@ KAZAKH: dict[str, str] = {
         " Біраз күтіп, қайталаңыз.",
     "Слишком много запросов или исчерпана квота (429).":
         "Сұраулар тым көп немесе квота таусылды (429).",
-    "Ключ не принят ({0}). Проверьте API Key в настройках.":
-        "Кілт қабылданбады ({0}). Баптаудағы API Key өрісін тексеріңіз.",
     "Неожиданный формат списка моделей.":
         "Модельдер тізімінің пішімі күтпеген түрде.",
     "Не выбрана модель распознавания (Настройки → Звук).":
@@ -1164,8 +1214,6 @@ KAZAKH: dict[str, str] = {
         "Сервер JSON қайтармады. Base URL мекенжайын тексеріңіз.",
     "Неожиданный ответ сервиса распознавания.":
         "Тану қызметінен күтпеген жауап келді.",
-    "Не выбрана модель. Откройте настройки и укажите Model ID.":
-        "Модель таңдалмаған. Баптауды ашып, Model ID көрсетіңіз.",
     "Модель или адрес не найдены (404). Возможно, модель сняли с поддержки: нажмите «Загрузить модели» в настройках и выберите другую.":
         "Модель немесе мекенжай табылмады (404). Модель қолдаудан шығарылған болуы мүмкін: баптауда «Модельдерді жүктеу» түймесін басып, басқасын таңдаңыз.",
     "у основной модели пауза после сбоя":
@@ -1204,36 +1252,22 @@ KAZAKH: dict[str, str] = {
         "Көмек",
     "Скрыть. Программа останется в трее":
         "Жасыру. Бағдарлама трейде қалады",
-    "Клики сквозь окно. Вернуть можно только горячей клавишей":
-        "Терезе арқылы басу. Тек жедел пернемен қайтаруға болады",
-    "Прозрачность. Ещё можно Ctrl + колесо мыши":
-        "Мөлдірлік. Ctrl + тінтуір дөңгелегі де жарайды",
     "Скрыть":
         "Жасыру",
-    "Начать разговор заново":
-        "Әңгімені басынан бастау",
     "Думаю…":
         "Ойланудамын…",
     "Прозрачность":
         "Мөлдірлік",
     "Спросить…":
         "Сұрау…",
-    "Слушаю системный звук":
-        "Жүйе дыбысы тыңдалуда",
-    "Слушать системный звук":
-        "Жүйе дыбысын тыңдау",
     "Убрать {0}":
         "{0} алып тастау",
     "Нажмите сочетание… Esc — отмена":
         "Пернелерді басыңыз… Esc — бас тарту",
     "Убрать":
         "Алып тастау",
-    "Изменения сохраняются сразу.":
-        "Өзгерістер бірден сақталады.",
     "Модель":
         "Модель",
-    "Подходит любой сервис с OpenAI-совместимым API.":
-        "OpenAI-үйлесімді API бар кез келген қызмет жарайды.",
     "Загрузить модели":
         "Модельдерді жүктеу",
     "Провайдер":
@@ -1246,14 +1280,6 @@ KAZAKH: dict[str, str] = {
         "Негізгі модель шекке жетсе немесе жауап бермесе, сұрақ қосалқы модельге жіберіледі. Оны басқа провайдерден алған сенімдірек: сонда бір қызметтің ақауы кедергі болмайды.",
     "Ждать ответа":
         "Жауап күту",
-    "Сессия":
-        "Сессия",
-    "Сохранять историю на этом компьютере":
-        "Тарихты осы компьютерде сақтау",
-    "После сессии сохранять запись в файл .md":
-        "Сессиядан кейін жазбаны .md файлына сақтау",
-    "Добавлять итог (ещё один запрос к модели)":
-        "Қорытынды қосу (модельге тағы бір сұрау)",
     "Выбрать":
         "Таңдау",
     "Замечать скопированный текст во время сессии":
@@ -1262,34 +1288,24 @@ KAZAKH: dict[str, str] = {
         "Меңзер тұрған монитор",
     "Папка для файлов":
         "Файлдар қалтасы",
-    "Буфер обмена":
-        "Алмасу буфері",
     "Снимать монитор":
         "Түсірілетін монитор",
     "Чёткость снимка":
         "Скриншот анықтығы",
     "Окно":
         "Терезе",
-    "Маскировка: мелкий приглушённый текст без рамок":
-        "Бүркемелеу: жиексіз ұсақ, күңгірт мәтін",
     "Скрывать окна {0} от записи экрана":
         "{0} терезелерін экран жазбасынан жасыру",
     "Размер шрифта":
         "Қаріп өлшемі",
     "Звук":
         "Дыбыс",
-    "Автоответ приходит только на звук компьютера. Ваши фразы с микрофона дают контекст. С микрофоном используйте наушники, иначе он услышит и собеседника.":
-        "Автоматты жауап тек компьютер дыбысына беріледі. Микрофонға айтқан сөздеріңіз контекст береді. Микрофонмен бірге құлаққап қолданыңыз, әйтпесе ол әңгімелесушіні де естиді.",
     "Основное устройство Windows":
         "Windows жүйесінің негізгі құрылғысы",
     "Облачное":
         "Бұлттық",
     "Пусто — ключ провайдера с тем же адресом":
         "Бос болса — мекенжайы бірдей провайдердің кілті",
-    "Начинать слушать вместе с сессией":
-        "Сессиямен бірге тыңдауды бастау",
-    "Отвечать автоматически после каждой фразы":
-        "Әр сөйлемнен кейін автоматты жауап беру",
     "Источник":
         "Дереккөз",
     "Устройство":
@@ -1306,8 +1322,6 @@ KAZAKH: dict[str, str] = {
         "Контекстегі сөйлемдер",
     "Горячие клавиши":
         "Жедел пернелер",
-    "Нажмите на сочетание, чтобы заменить его.":
-        "Өзгерту үшін пернелер тіркесімін басыңыз.",
     "Загружаю список…":
         "Тізім жүктелуде…",
     "Моделей: {0}. Выберите из списка или впишите ID.":
@@ -1370,8 +1384,6 @@ KAZAKH: dict[str, str] = {
         "Сурет түсіру мүмкін болмады.",
     "Windows скрывает окна {0}. На снимке видно то, что под ними.":
         "Windows {0} терезелерін жасырып тұр. Суретте олардың астындағы нәрсе көрінеді.",
-    "Защита выключена или не сработала: окно видно в записи. Проверьте переключатель в настройке, раздел «Окно».":
-        "Қорғау өшірулі немесе іске қосылмады: терезе жазбада көрінеді. Баптаудағы «Терезе» бөлімінен ауыстырғышты тексеріңіз.",
     "Удалить всю историю":
         "Бүкіл тарихты жою",
     "Удалить без возврата?":
@@ -1404,14 +1416,6 @@ KAZAKH: dict[str, str] = {
         "Өз нұсқауларыңыз (міндетті емес). Мысалы: мен Python әзірлеушісімін, код мысалдарымен жауап бер",
     "Свои указания":
         "Өз нұсқауларыңыз",
-    "Язык":
-        "Тіл",
-    "Системный промпт":
-        "Жүйелік промпт",
-    "Ответ":
-        "Жауап",
-    "Добавить файлы":
-        "Файл қосу",
     "Начать сессию":
         "Сессияны бастау",
     "Завершить":
@@ -1420,8 +1424,6 @@ KAZAKH: dict[str, str] = {
         "Материалдар",
     "Документы ({0})":
         "Құжаттар ({0})",
-    "PDF, DOCX, TXT или MD, в том числе сканы. Подходящие фрагменты уйдут модели с вопросом.":
-        "PDF, DOCX, TXT немесе MD, соның ішінде скандар. Сәйкес үзінділер сұрақпен бірге модельге жіберіледі.",
     "Вернуться к сессии":
         "Сессияға оралу",
     "Сессия идёт":
@@ -1458,8 +1460,6 @@ KAZAKH: dict[str, str] = {
         "Жаңартулар",
     "Установлена версия {0}.":
         "Орнатылған нұсқа: {0}.",
-    "Скачивать новые версии и ставить при запуске":
-        "Жаңа нұсқаларды жүктеп, іске қосылғанда орнату",
     "Проверить сейчас":
         "Қазір тексеру",
     "Скопировать ответ":
@@ -1488,10 +1488,6 @@ KAZAKH: dict[str, str] = {
         "Суфлер",
     "Пауза суфлёра":
         "Суфлер кідірісі",
-    "резерв":
-        "қосалқы",
-    "Суфлёр: полоска вверху экрана":
-        "Суфлер: экранның жоғарғы жағындағы жолақ",
     "Отвечать умной моделью":
         "Ақылды модельмен жауап беру",
     "Здесь появится ответ":
@@ -1502,22 +1498,12 @@ KAZAKH: dict[str, str] = {
         "Суфлерден шығу",
     "{0} слов/мин":
         "{0} сөз/мин",
-    "Продолжить (пробел)":
-        "Жалғастыру (бос орын)",
-    "Пауза (пробел)":
-        "Кідірту (бос орын)",
     " точек":
         " нүкте",
     " слов/мин":
         " сөз/мин",
     "Автовыбор модели":
         "Модельді автотаңдау",
-    "Быстрая отвечает на текст и услышанное, умная — на снимки экрана. Умную можно включить и вручную, кнопкой со звездой в окне сессии. Если модель упёрлась в лимит или молчит, отвечает резервная из раздела ниже.":
-        "Жылдам модель мәтін мен естілген сөзге, ақылды модель экран суреттеріне жауап береді. Ақылдысын сессия терезесіндегі жұлдызша батырмасымен қолмен де қосуға болады. Модель лимитке жетсе немесе үндемесе, төмендегі бөлімдегі қосалқы модель жауап береді.",
-    "Smart Routing: подбирать модель под задачу":
-        "Smart Routing: модельді тапсырмаға қарай таңдау",
-    "Обычная скорость":
-        "Әдепкі жылдамдық",
     "Ширина полоски":
         "Жолақ ені",
     "Высота полоски":
@@ -1534,8 +1520,6 @@ KAZAKH: dict[str, str] = {
         "Айтыңыз: «{0}, {1}»",
     "Управление голосом выключено":
         "Дауыспен басқару өшірілді",
-    "Голос: {0}. Откройте «Настройка» → «Звук».":
-        "Дауыс: {0}. «Баптау» → «Дыбыс» бөлімін ашыңыз.",
     "Команда: {0}":
         "Пәрмен: {0}",
     "Пока не на что отвечать":
@@ -1546,8 +1530,6 @@ KAZAKH: dict[str, str] = {
         "Дауыспен басқаруды өшіру",
     "Управление голосом":
         "Дауыспен басқару",
-    "Включать вместе с сессией":
-        "Сессиямен бірге қосу",
     "Обращение":
         "Шақыру сөзі",
     "Голосовые команды":
@@ -1610,12 +1592,6 @@ KAZAKH: dict[str, str] = {
         "Бет оқылмады: {0}",
     "Ответ без поиска: {0}":
         "Жауап іздеусіз берілді: {0}",
-    "Начните фразу с обращения и сразу, без паузы, скажите команду или вопрос. Если слово часто звучит в разговоре и мешает, впишите своё. Список команд — в «Помощи». Пока режим включён, фразы с микрофона уходят на распознавание, выбранное в разделе «Звук».":
-        "Сөйлемді шақыру сөзінен бастап, кідіріссіз пәрменді немесе сұрақты айтыңыз. Бұл сөз әңгімеде жиі кездесіп, кедергі жасаса, өз сөзіңізді жазыңыз. Пәрмендер тізімі — «Көмек» бөлімінде. Режим қосулы кезде микрофондағы сөздер «Дыбыс» бөлімінде таңдалған тану қызметіне жіберіледі.",
-    "Перед ответом программа ищет по вашему вопросу и показывает источники. Включается глобусом в окне сессии. Текст вопроса, а при включённом звуке и услышанная фраза, уходит выбранному поисковику.":
-        "Жауап алдында бағдарлама сұрағыңыз бойынша іздеп, дереккөздерді көрсетеді. Сессия терезесіндегі глобуспен қосылады. Сұрақ мәтіні, ал дыбыс қосулы болса, естілген сөз де таңдалған іздеу жүйесіне жіберіледі.",
-    "Включать в начале сессии":
-        "Сессия басында қосу",
     "Читать страницы по ссылкам из вопроса":
         "Сұрақтағы сілтемелер бойынша беттерді оқу",
     "Поисковик":
@@ -1628,8 +1604,6 @@ KAZAKH: dict[str, str] = {
         "Айналдырып көрсету",
     "Показывать фразами":
         "Сөз тіркесімен көрсету",
-    "Полоска вверху экрана, под камерой. Чтобы глаза не бегали по строке, выберите узкую колонку или короткие фразы. Скорость меняет колесо мыши над полоской, размер букв зависит от её высоты.":
-        "Экранның жоғарғы жағындағы, камера астындағы жолақ. Көз жол бойымен жүгірмеуі үшін тар бағанды немесе қысқа сөз тіркестерін таңдаңыз. Жылдамдықты жолақ үстіндегі тінтуір дөңгелегі өзгертеді, әріп өлшемі жолақ биіктігіне байланысты.",
     "Прокрутка":
         "Айналдыру",
     "Короткие фразы по 2–4 слова":
@@ -1638,18 +1612,12 @@ KAZAKH: dict[str, str] = {
         "Бүкіл жолақ",
     "{0}, около 3 слов в строке":
         "{0}, жолда 3 сөздей",
-    "Крупные буквы: видно с вытянутой руки":
-        "Ірі әріптер: қол созым жерден көрінеді",
     "Показ":
         "Көрсету",
     "Ширина текста":
         "Мәтін ені",
     "Отступ сверху":
         "Жоғарыдан шегініс",
-    "Экономия ресурсов: для слабого ноутбука и работы от батареи":
-        "Ресурсты үнемдеу: әлсіз ноутбук пен батарея үшін",
-    "Без анимаций и бликов, суфлёр обновляется реже, снимки экрана легче. Мелкий текст на снимках модель может разобрать хуже.":
-        "Анимация мен жылтырсыз, суфлер сирегірек жаңарады, скриншоттар жеңілірек. Скриншоттағы ұсақ мәтінді модель нашарлау оқуы мүмкін.",
     "В Google Scholar":
         "Google Scholar-да",
     "Все":
@@ -1662,26 +1630,18 @@ KAZAKH: dict[str, str] = {
         "Материалдар дайындалуда: {1} ішінен {0}…",
     "Готово, фрагментов: {0}. Модель: {1}.":
         "Дайын, үзінді саны: {0}. Модель: {1}.",
-    "Если камера не по центру экрана: минус сдвигает влево, плюс вправо. Полоску можно двигать и клавишами, которыми двигают окно.":
-        "Камера экранның ортасында болмаса: минус солға, плюс оңға жылжытады. Жолақты терезені жылжытатын пернелермен де қозғауға болады.",
     "Искать и по смыслу":
         "Мағынасы бойынша да іздеу",
     "Ищу статьи…":
         "Мақалалар ізделуде…",
-    "К вопросу добавляются подходящие фрагменты прошлых записей, они уходят модели. При поиске по смыслу все записи из папки уходят и провайдеру эмбеддингов.":
-        "Сұраққа бұрынғы жазбалардың сәйкес үзінділері қосылып, модельге жіберіледі. Мағынасы бойынша іздеуде папкадағы барлық жазба эмбеддинг провайдеріне де жіберіледі.",
     "Как у основной модели":
         "Негізгі модельдікіндей",
     "Каталог":
         "Каталог",
     "Материалы небольшие и уходят целиком: искать в них не нужно.":
         "Материалдар шағын, толық жіберіледі: оларда іздеудің қажеті жоқ.",
-    "Место и ширина хранятся отдельно для каждого профиля: сделайте по одному на каждую камеру.":
-        "Орны мен ені әр профильде бөлек сақталады: әр камераға бір профиль жасаңыз.",
     "Монитор":
         "Монитор",
-    "Название":
-        "Атауы",
     "Научный поиск включён":
         "Ғылыми іздеу қосулы",
     "Научный поиск выключен":
@@ -1692,20 +1652,14 @@ KAZAKH: dict[str, str] = {
         "Ғылыми іздеу: {0}",
     "Не следить за голосом":
         "Дауысқа ілеспеу",
-    "Обычно фрагменты ищутся по словам и на этом компьютере. Поиск по смыслу находит и то, что сказано другими словами, но для него все фрагменты больших файлов уходят выбранному провайдеру, а потом и каждый вопрос.":
-        "Әдетте үзінділер сөздер бойынша осы компьютерде ізделеді. Мағынасы бойынша іздеу басқа сөзбен айтылғанды да табады, бірақ ол үшін үлкен файлдардың барлық үзіндісі, кейін әр сұрақ та таңдалған провайдерге жіберіледі.",
     "Ответ без научного поиска: {0}":
         "Ғылыми іздеусіз жауап: {0}",
-    "Перед ответом программа ищет статьи по вашему вопросу и просит модель ссылаться только на найденное. Включается шапочкой в окне сессии. Текст вопроса, а при включённом звуке и услышанная фраза, уходит выбранному каталогу. На английском находится больше.":
-        "Жауап берер алдында бағдарлама сұрағыңыз бойынша мақала іздейді, ал модельден тек табылғанға сілтеме жасау сұралады. Сессия терезесіндегі қалпақ белгісімен қосылады. Сұрақ мәтіні, ал дыбыс қосулы болса, естілген сөйлем де таңдалған каталогқа жіберіледі. Ағылшынша көбірек табылады.",
     "Поиск по смыслу не ответил, ищу по словам":
         "Мағынасы бойынша іздеу жауап бермеді, сөздер бойынша іздеймін",
     "Поиск по смыслу: {0}. Остальное ищется по словам.":
         "Мағынасы бойынша іздеу: {0}. Қалғаны сөздер бойынша ізделеді.",
     "Пока искать негде: добавьте файлы на главной странице.":
         "Әзірге іздейтін жер жоқ: басты бетте файл қосыңыз.",
-    "Пока открыт суфлёр, микрофон слушает чтение, и фразы уходят на распознавание из раздела «Звук». Замолчите — текст остановится. Если распознавания нет, текст едет с обычной скоростью.":
-        "Суфлер ашық тұрғанда микрофон оқуыңызды тыңдайды, сөйлемдер «Дыбыс» бөліміндегі тануға жіберіледі. Үндемесеңіз, мәтін тоқтайды. Тану болмаса, мәтін әдеттегі жылдамдықпен жүреді.",
     "Последние {0} лет":
         "Соңғы {0} жыл",
     "Прокручивать за голосом":
@@ -1732,8 +1686,6 @@ KAZAKH: dict[str, str] = {
         "Сессия терезесі тұрған",
     "У этого провайдера не указан адрес или ключ.":
         "Бұл провайдердің мекенжайы не кілті көрсетілмеген.",
-    "Учитывать прошлые сессии (файлы .md из папки записей)":
-        "Бұрынғы сессияларды ескеру (жазбалар папкасындағы .md файлдар)",
     "Цитата скопирована":
         "Дәйексөз көшірілді",
     "каталог не ответил вовремя":
@@ -1768,4 +1720,162 @@ KAZAKH: dict[str, str] = {
         "Сыртқы монитор",
     "Запасной":
         "Қосалқы",
+    "Звук и голос": "Дыбыс пен дауыс",
+    "Поиск и файлы": "Іздеу мен файлдар",
+    "Окно и клавиши": "Терезе мен пернелер",
+    "Система": "Жүйе",
+    "резервная {0}": "қосалқы {0}",
+    "первые слова через {0} с": "алғашқы сөздер {0} с кейін",
+    "из файлов: {0}": "файлдардан: {0}",
+    "Остался один шаг: укажите адрес сервиса.": "Бір қадам қалды: сервис мекенжайын көрсетіңіз.",
+    "Указать адрес": "Мекенжайды көрсету",
+    "Голос: {0}. Откройте «Настройка» → «Звук и голос».":
+        "Дауыс: {0}. «Баптау» → «Дыбыс пен дауыс» бөлімін ашыңыз.",
+    "ответ через {0} с": "жауап {0} с кейін",
+    "Остался один шаг: добавьте API-ключ.": "Бір қадам қалды: API кілтін қосыңыз.",
+    "Добавить ключ": "Кілт қосу",
+    "{0}: выберите модель": "{0}: модельді таңдаңыз",
+    "Остался один шаг: выберите модель.": "Бір қадам қалды: модельді таңдаңыз.",
+    "Выбрать модель": "Модель таңдау",
+    "Клики проходят сквозь окно": "Басулар терезе арқылы өтеді",
+    "Прозрачность (Ctrl + колесо мыши)": "Мөлдірлік (Ctrl + тінтуір дөңгелегі)",
+    "Ещё": "Тағы",
+    "Отвечает умная модель. Нажмите, чтобы выключить":
+        "Ақылды модель жауап береді. Өшіру үшін басыңыз",
+    "Новый разговор": "Жаңа әңгіме",
+    "Отвечаю": "Жауап беріп жатырмын",
+    "Жду команду голосом": "Дауыстық пәрмен күтудемін",
+    "Слушаю разговор": "Әңгімені тыңдап тұрмын",
+    "Не слушать звук": "Дыбысты тыңдамау",
+    "Длина ответа": "Жауап ұзындығы",
+    "Продолжить": "Жалғастыру",
+    "Пауза": "Кідірту",
+    "Дополнительно": "Қосымша",
+    "Кто отвечает на вопросы. Выберите сервис, вставьте ключ и загрузите список моделей.":
+        "Сұрақтарға кім жауап береді. Сервисті таңдап, кілтті қойыңыз да, модельдер тізімін жүктеңіз.",
+    "API-ключ": "API кілті",
+    "Чем меньше, тем быстрее первые слова ответа": "Аз ойланса, алғашқы сөздер тезірек келеді",
+    "Адрес сервиса. Меняйте, только если он свой: подходит любой OpenAI-совместимый":
+        "Сервис мекенжайы. Өз сервисіңіз болса ғана өзгертіңіз: OpenAI-мен үйлесімдінің бәрі жарайды",
+    "Сколько ждать первых слов, прежде чем спросить резервную":
+        "Қосалқы модельден сұрағанға дейін алғашқы сөздерді қанша күту керек",
+    "Умную модель можно включить и вручную: кнопка с тремя точками в окне сессии.":
+        "Ақылды модельді қолмен де қосуға болады: сессия терезесіндегі үш нүктелі түйме.",
+    "Подбирать модель под задачу": "Модельді тапсырмаға қарай таңдау",
+    "Быстрая отвечает на текст и речь, умная разбирает снимки экрана":
+        "Жылдам модель мәтін мен сөзге жауап береді, ақылдысы скриншоттарды талдайды",
+    "История и записи": "Тарих пен жазбалар",
+    "Хранятся только на этом компьютере.": "Тек осы компьютерде сақталады.",
+    "Сохранять историю": "Тарихты сақтау",
+    "Сохранять запись сессии в файл": "Сессия жазбасын файлға сақтау",
+    "Добавлять итог": "Қорытынды қосу",
+    "Прошлые вопросы и ответы видны на экране «История»":
+        "Бұрынғы сұрақтар мен жауаптар «Тарих» бетінде көрінеді",
+    "Ответы и расшифровка разговора в формате .md": "Жауаптар мен әңгіме мәтіні .md пішімінде",
+    "Краткий вывод в конце записи, ещё один запрос к модели":
+        "Жазба соңындағы қысқа түйін, модельге тағы бір сұрау",
+    "Текст ждёт в памяти и уходит модели только по вашей команде":
+        "Мәтін жадта күтеді, модельге тек сіздің пәрменіңізбен жіберіледі",
+    "Экономия ресурсов": "Ресурсты үнемдеу",
+    "Окна не видны в Zoom, Teams и на записи. Проверить можно в «Помощи»":
+        "Терезелер Zoom, Teams және жазбада көрінбейді. «Көмек» бөлімінде тексеруге болады",
+    "Для слабого ноутбука: без анимаций, снимки экрана менее чёткие":
+        "Әлсіз ноутбукке: анимациясыз, скриншоттар анықтығы төменірек",
+    "Мелкий приглушённый текст без рамок, незаметный со стороны":
+        "Жиексіз ұсақ күңгірт мәтін, сырттан байқалмайды",
+    "Ответ едет полоской вверху экрана, под камерой, и взгляд остаётся на собеседнике.":
+        "Жауап экранның жоғарғы жағында, камераның астында жылжиды, көзіңіз әңгімелесушіде қалады.",
+    "Крупные буквы": "Ірі әріптер",
+    "Начинать сессию с суфлёра": "Сессияны суфлерден бастау",
+    "Вы читаете, и текст едет; вы молчите, и он стоит. Звук с микрофона уходит на распознавание":
+        "Оқысаңыз, мәтін жылжиды, үндемесеңіз, тоқтайды. Микрофон дыбысы тануға жіберіледі",
+    "Видно с вытянутой руки": "Қол созым жерден көрінеді",
+    "Короткие фразы сменяются на одном месте, и глаза не бегают":
+        "Қысқа фразалар бір орында ауысады, көз жүгірмейді",
+    "Скорость": "Жылдамдық",
+    "На ходу её меняет колесо мыши над полоской":
+        "Жүріп тұрғанда жолақ үстінде тінтуір дөңгелегімен өзгереді",
+    "Узкая колонка держит взгляд у камеры": "Тар баған көзді камера жанында ұстайды",
+    "У каждой камеры свои монитор, место и ширина": "Әр камераның өз мониторы, орны мен ені бар",
+    "Название профиля": "Профиль атауы",
+    "От неё зависит размер букв": "Әріп өлшемі осыған байланысты",
+    "Если камера не по центру: минус влево, плюс вправо":
+        "Камера ортада болмаса: минус солға, плюс оңға",
+    "Программа слышит разговор и отвечает на вопросы из него.":
+        "Бағдарлама әңгімені естіп, ондағы сұрақтарға жауап береді.",
+    "Слушать с начала сессии": "Сессия басынан тыңдау",
+    "Отвечать самой, без вашей команды": "Пәрменсіз өзі жауап беру",
+    "После каждой фразы собеседника. Ваши слова с микрофона ответа не вызывают":
+        "Әңгімелесушінің әр сөзінен кейін. Микрофондағы өз сөзіңізге жауап берілмейді",
+    "С микрофоном нужны наушники, иначе он услышит и собеседника":
+        "Микрофонмен құлаққап керек, әйтпесе ол әңгімелесушіні де естиді",
+    "Превращает речь в текст. Без неё программа не слышит":
+        "Сөзді мәтінге айналдырады. Онсыз бағдарлама естімейді",
+    "Скачается при первом использовании": "Алғаш қолданғанда жүктеледі",
+    "Сервис распознавания может быть другим, чем у основной модели":
+        "Тану сервисі негізгі модельдікінен басқа бола алады",
+    "Речь не слышна — уменьшите. Мешает шум — увеличьте":
+        "Сөз естілмесе, азайтыңыз. Шу кедергі болса, көбейтіңіз",
+    "Сколько последних фраз модель видит вместе с вопросом":
+        "Модель сұрақпен бірге соңғы неше фразаны көреді",
+    "Скажите обращение и сразу, без паузы, команду или вопрос. Список команд — в «Помощи».":
+        "Шақыру сөзін айтып, кідіріссіз пәрменді немесе сұрақты айтыңыз. Пәрмендер тізімі «Көмек» бөлімінде.",
+    "Включать с начала сессии": "Сессия басынан қосу",
+    "Пока режим включён, фразы с микрофона уходят на распознавание":
+        "Режим қосулы кезде микрофондағы сөздер тануға жіберіледі",
+    "Слово часто звучит в разговоре и мешает? Впишите своё":
+        "Бұл сөз әңгімеде жиі кездесіп, кедергі ме? Өз сөзіңізді жазыңыз",
+    "Перед ответом программа ищет по вашему вопросу и показывает источники. Текст вопроса или услышанная фраза уходит поисковику.":
+        "Жауап алдында бағдарлама сұрағыңыз бойынша іздеп, дереккөздерді көрсетеді. Сұрақ мәтіні немесе естілген сөз іздеу жүйесіне жіберіледі.",
+    "В окне сессии поиск включает и выключает глобус":
+        "Сессия терезесінде іздеуді глобус қосып-өшіреді",
+    "Работает и без поиска, если в вопросе есть адрес страницы":
+        "Сұрақта бет мекенжайы болса, іздеусіз де жұмыс істейді",
+    "Перед ответом программа ищет статьи и просит модель ссылаться только на них. Текст вопроса или услышанная фраза уходит каталогу.":
+        "Жауап алдында бағдарлама мақалаларды тауып, модельден тек соларға сілтеме жасауды сұрайды. Сұрақ мәтіні немесе естілген сөз каталогқа жіберіледі.",
+    "В окне сессии его включает и выключает шапочка": "Сессия терезесінде оны қалпақ қосып-өшіреді",
+    "Ключ не нужен. На английском находится больше": "Кілт керек емес. Ағылшынша көбірек табылады",
+    "Файлы добавляются на главной. Здесь — как искать в них ответ.":
+        "Файлдар басты бетте қосылады. Мұнда олардан қалай іздеу керегі таңдалады.",
+    "Учитывать прошлые сессии": "Бұрынғы сессияларды ескеру",
+    "Подходящие места из сохранённых записей уходят модели вместе с вопросом":
+        "Сақталған жазбалардың сәйкес жерлері сұрақпен бірге модельге жіберіледі",
+    "Находит и сказанное другими словами. Файлы, записи сессий и вопросы уходят сервису поиска":
+        "Басқа сөзбен айтылғанды да табады. Файлдар, сессия жазбалары мен сұрақтар іздеу сервисіне жіберіледі",
+    "Сервис поиска": "Іздеу сервисі",
+    "Обновлять автоматически": "Автоматты жаңарту",
+    "Новая версия скачается сама и поставится при следующем запуске":
+        "Жаңа нұсқа өзі жүктеліп, келесі іске қосқанда орнатылады",
+    "Нажмите на сочетание, чтобы заменить его. Сочетания с одним Ctrl и стрелками работают, только пока окно сессии на экране, и не мешают другим программам, когда оно скрыто.":
+        "Ауыстыру үшін тіркесімді басыңыз. Жалғыз Ctrl және көрсеткі пернелері бар тіркесімдер сессия терезесі экранда тұрғанда ғана жұмыс істейді, ол жасырын кезде басқа бағдарламаларға кедергі жасамайды.",
+    "Изменения сохраняются сразу": "Өзгерістер бірден сақталады",
+    "Защита выключена или не сработала: окно видно в записи. Проверьте переключатель в настройке, раздел «Окно и клавиши».":
+        "Қорғау өшірулі немесе іске қосылмады: терезе жазбада көрінеді. Баптаудағы «Терезе мен пернелер» бөлімінен ауыстырғышты тексеріңіз.",
+    "Как отвечать": "Қалай жауап беру керек",
+    "Язык разговора": "Әңгіме тілі",
+    "Инструкции": "Нұсқаулар",
+    "Перетащите файлы сюда или нажмите, чтобы выбрать":
+        "Файлдарды осында сүйреңіз немесе таңдау үшін басыңыз",
+    "PDF, DOCX, TXT, MD. Ответы будут опираться на них":
+        "PDF, DOCX, TXT, MD. Жауаптар соларға сүйенеді",
+    "Распознавание речи": "Сөзді тану",
+    "Не подходит: {0}. Нужны PDF, DOCX, TXT или MD.":
+        "Жарамайды: {0}. PDF, DOCX, TXT немесе MD керек.",
+    "Включить на старте": "Басында қосу",
+    "Слышит разговор и отвечает на вопросы из него":
+        "Әңгімені естіп, ондағы сұрақтарға жауап береді",
+    "Перед ответом ищет свежие данные в интернете":
+        "Жауап алдында интернеттен жаңа деректерді іздейді",
+    "Статьи": "Мақалалар",
+    "Перед ответом ищет научные статьи": "Жауап алдында ғылыми мақалаларды іздейді",
+    "Ответ едет полоской у камеры, как у телеведущих":
+        "Жауап камера жанындағы жолақпен жылжиды, теледидардағыдай",
+    "Включится": "Қосылады",
+    "Выключено": "Өшірулі",
+    "Прикреплено: {0}": "Тіркелді: {0}",
+    "Файлов пока нет": "Әзірге файл жоқ",
+    "Ключ не принят ({0}). Проверьте API-ключ в настройках.":
+        "Кілт қабылданбады ({0}). Баптаудағы API кілтін тексеріңіз.",
+    "Не выбрана модель. Откройте настройки и выберите её.":
+        "Модель таңдалмаған. Баптауды ашып, модельді таңдаңыз.",
 }

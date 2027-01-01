@@ -6,8 +6,8 @@ import threading
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication
 from PyQt6.QtWidgets import (
-    QAbstractSpinBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QSizePolicy, QSlider, QSpinBox, QWidget,
+    QAbstractSpinBox, QButtonGroup, QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from core import i18n, updates, voice
@@ -22,7 +22,7 @@ from core.llm_client import describe_error, fetch_models
 from core.scholar_search import PROVIDERS as CATALOGS
 from core.web_search import PROVIDERS
 from ui.overlay import MAX_OPACITY, MIN_OPACITY
-from ui.widgets import Button, Card, CheckBox, Combo, HotkeyField, Page, label
+from ui.widgets import Button, Card, CheckBox, Combo, HotkeyField, Page, TabButton, label
 
 HOTKEY_TITLES = {
     "toggle": "Показать или скрыть",
@@ -56,6 +56,19 @@ HOTKEY_TITLES = {
 }
 
 
+MAIN_KEYS = (  # остальные сочетания лежат под «Дополнительно»
+    "toggle", "screenshot", "focus_input", "listen", "click_through", "prompter", "previous", "next",
+    "scroll_up", "scroll_down", "wipe",
+)
+TABS = (  # значок, название, карточки
+    ("chip", "Модель", ("model", "routing", "spares")),
+    ("sound", "Звук и голос", ("sound", "voice")),
+    ("prompter", "Суфлёр", ("prompter",)),
+    ("search", "Поиск и файлы", ("materials", "web", "scholar")),
+    ("window", "Окно и клавиши", ("window", "hotkeys")),
+    ("system", "Система", ("updates", "session")),
+)
+
 KEY_PAGES = {  # где получить ключ
     "Google Gemini": "https://aistudio.google.com/apikey",
     "OpenRouter": "https://openrouter.ai/keys",
@@ -69,9 +82,11 @@ class Note(QLabel):
 
     def setText(self, text: str) -> None:
         super().setText(text)
-        form = self.parentWidget().form if isinstance(self.parentWidget(), Card) else None
-        if form is not None:
-            form.setRowVisible(self, bool(text))
+        card = self.parentWidget()
+        while card is not None and not isinstance(card, Card):
+            card = card.parentWidget()
+        if card is not None:
+            card.show_row(self, bool(text))
 
 
 class CustomizePage(Page):
@@ -83,7 +98,7 @@ class CustomizePage(Page):
     _devices_loaded = pyqtSignal(list)
 
     def __init__(self, config: Config):
-        super().__init__(t("Настройка"), t("Изменения сохраняются сразу."))
+        super().__init__(t("Настройка"))
         self.config = config
         self._loading = True
         self._timer = QTimer(self, singleShot=True, interval=500)
@@ -107,8 +122,10 @@ class CustomizePage(Page):
         }
         if updates.installed():
             self.sections["updates"] = self._updates_card()
-        for card in self.sections.values():
-            self.body.addWidget(card)
+        for _, _, names in TABS:
+            for name in names:
+                if name in self.sections:
+                    self.body.addWidget(self.sections[name])
         self.body.addStretch(1)
         for note in (self.model_note, self.routing_note, self.spare_note, self.stt_note, self.hotkey_note,
                      self.embed_note, self.materials_note):
@@ -119,11 +136,49 @@ class CustomizePage(Page):
         self._sync_web()
         self._sync_materials()
         self._loading = False
+        self._build_tabs()
+
+    # --- вкладки -----------------------------------------------------------
+
+    def _build_tabs(self) -> None:
+        """Заголовок и вкладки стоят над прокруткой, поэтому видны всегда."""
+        self.head = QWidget(self)
+        column = QVBoxLayout(self.head)
+        column.setContentsMargins(32, 6, 32, 10)
+        column.setSpacing(12)
+        line = QHBoxLayout()
+        line.setSpacing(12)
+        self.body.removeWidget(self.title)
+        line.addWidget(self.title)
+        line.addWidget(label(t("Изменения сохраняются сразу"), "hint"), 1, Qt.AlignmentFlag.AlignBottom)
+        column.addLayout(line)
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        self.tabs = QButtonGroup(self)
+        for number, (icon, title, _) in enumerate(TABS):
+            button = TabButton(icon, t(title))
+            self.tabs.addButton(button, number)
+            grid.addWidget(button, number // 3, number % 3)
+        column.addLayout(grid)
+        self.tabs.idClicked.connect(self.open_tab)
+        self.open_tab(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.head.setGeometry(0, 0, self.width(), self.head.sizeHint().height())
+
+    def open_tab(self, number: int) -> None:
+        self.tabs.button(number).setChecked(True)
+        for index, (_, _, names) in enumerate(TABS):
+            for name in names:
+                if name in self.sections:
+                    self.sections[name].setVisible(index == number)
+        self.verticalScrollBar().setValue(0)
 
     # --- карточки ----------------------------------------------------------
 
     def _model_card(self) -> Card:
-        card = Card(t("Модель"), t("Подходит любой сервис с OpenAI-совместимым API."))
+        card = Card(t("Модель"), t("Кто отвечает на вопросы. Выберите сервис, вставьте ключ и загрузите список моделей."))
         self.provider = Combo()
         self.provider.addItems(self.config["providers"])
         self.provider.setCurrentText(self.config["provider"])
@@ -141,16 +196,19 @@ class CustomizePage(Page):
             )
         )
         card.row(t("Провайдер"), self.provider)
-        card.row("Base URL", self.base_url)
-        card.row("API Key", self.api_key)
-        card.row("Model ID", self._beside(self.model, self.load_models))
+        self.key_page = Button(t("Получить ключ"))
+        self.key_page.clicked.connect(lambda: self._open_key_page(self.config["provider"]))
+        card.row(t("API-ключ"), self._beside(self.api_key, self.key_page))
+        card.row(t("Модель"), self._beside(self.model, self.load_models))
         card.row("", self.model_note)
         self.thinking = Combo()
         for value, (title, _) in THINKING.items():
             self.thinking.addItem(t(title), value)
         self.thinking.setCurrentIndex(self.thinking.findData(self.config["thinking"]))
         self.thinking.currentIndexChanged.connect(self._touch)
-        card.row(t("Размышление"), self.thinking)
+        card.row(t("Размышление"), self.thinking, t("Чем меньше, тем быстрее первые слова ответа"))
+        card.advanced()
+        card.row("Base URL", self.base_url, t("Адрес сервиса. Меняйте, только если он свой: подходит любой OpenAI-совместимый"))
         return card
 
     def _spare_card(self) -> Card:
@@ -174,22 +232,21 @@ class CustomizePage(Page):
             QSpinBox(minimum=3, maximum=300, suffix=t(" с")), int(self.config["first_answer_timeout"])
         )
         card.row("", self.spare_note)
-        card.row(t("Ждать ответа"), self.first_timeout)
+        card.advanced()
+        card.row(t("Ждать ответа"), self.first_timeout, t("Сколько ждать первых слов, прежде чем спросить резервную"))
         return card
 
     def _routing_card(self) -> Card:
         card = Card(
             t("Автовыбор модели"),
-            t("Быстрая отвечает на текст и услышанное, умная — на снимки экрана. Умную можно "
-            "включить и вручную, кнопкой со звездой в окне сессии. Если модель упёрлась в лимит "
-            "или молчит, отвечает резервная из раздела ниже."),
+            t("Умную модель можно включить и вручную: кнопка с тремя точками в окне сессии."),
         )
         routing = self.config["routing"]
         self.routing = self._check(
-            t("Smart Routing: подбирать модель под задачу"), routing["enabled"]
+            t("Подбирать модель под задачу"), routing["enabled"]
         )
         self.routing.toggled.connect(self._sync_spares)
-        card.row("", self.routing)
+        card.row("", self.routing, t("Быстрая отвечает на текст и речь, умная разбирает снимки экрана"))
         self.routing_note = self._note()
         self.slots: dict[str, tuple[Combo, Combo]] = {}
         for name, title in (("fast", t("Быстрая")), ("smart", t("Умная"))):
@@ -207,7 +264,7 @@ class CustomizePage(Page):
         for name in self.config["providers"]:
             provider.addItem(name, name)
         model = Combo(editable=True)
-        model.lineEdit().setPlaceholderText("Model ID")
+        model.lineEdit().setPlaceholderText(t("Модель"))
         if choice["provider"]:
             provider.setCurrentIndex(provider.findData(choice["provider"]))
             model.setEditText(choice["model"])
@@ -216,11 +273,11 @@ class CustomizePage(Page):
         model.editTextChanged.connect(self._touch)
         load.clicked.connect(lambda: self._fetch_pick(provider, model, load, note))
         provider.setProperty("button", load)
-        key = QLineEdit(placeholderText="API Key")
+        key = QLineEdit(placeholderText=t("API-ключ"))
         key.setEchoMode(QLineEdit.EchoMode.Password)
         key.textEdited.connect(lambda text: self._set_spare_key(provider, text))
         page = Button(t("Получить ключ"))
-        page.clicked.connect(lambda: self._open_key_page(provider))
+        page.clicked.connect(lambda: self._open_key_page(provider.currentData()))
         key.setProperty("button", page)
         row = QWidget()
         row.setLayout(self._beside(key, page))
@@ -228,7 +285,9 @@ class CustomizePage(Page):
         key.setProperty("row", row)
         card.row(title, provider)
         card.row("", row)
-        card.row("", self._beside(model, load))
+        line = self._beside(model, load)
+        provider.setProperty("line", line)
+        card.row("", line)
         self.picks.append((card, provider, model, key))
         return provider, model, key
 
@@ -239,6 +298,8 @@ class CustomizePage(Page):
             provider.setEnabled(allowed)
             model.setEnabled(used)
             provider.property("button").setEnabled(used)
+            card.show_row(provider, allowed)
+            card.show_row(provider.property("line"), used)
         self._show_spare_keys()
         self._touch()
 
@@ -251,7 +312,7 @@ class CustomizePage(Page):
                 bool(item) and provider.isEnabled()
                 and name != self.config["provider"] and not is_local(item["base_url"])
             )
-            card.form.setRowVisible(key.property("row"), needed)
+            card.show_row(key.property("row"), needed)
             key.property("button").setVisible(name in KEY_PAGES)
             if needed and key.text() != item["api_key"]:
                 key.setText(item["api_key"])
@@ -261,8 +322,9 @@ class CustomizePage(Page):
         self._show_spare_keys()
         self._touch()
 
-    def _open_key_page(self, provider: Combo) -> None:
-        QDesktopServices.openUrl(QUrl(KEY_PAGES[provider.currentData()]))
+    @staticmethod
+    def _open_key_page(provider: str) -> None:
+        QDesktopServices.openUrl(QUrl(KEY_PAGES[provider]))
 
     def _fetch_pick(self, provider: Combo, model: Combo, button: Button, note: Note) -> None:
         self._touch()
@@ -270,15 +332,15 @@ class CustomizePage(Page):
         self._fetch(model, button, note, item["base_url"], item["api_key"])
 
     def _session_card(self) -> Card:
-        card = Card(t("Сессия"))
+        card = Card(t("История и записи"), t("Хранятся только на этом компьютере."))
         self.save_history = self._check(
-            t("Сохранять историю на этом компьютере"), self.config["save_history"]
+            t("Сохранять историю"), self.config["save_history"]
         )
         self.auto_export = self._check(
-            t("После сессии сохранять запись в файл .md"), self.config["auto_export"]
+            t("Сохранять запись сессии в файл"), self.config["auto_export"]
         )
         self.auto_summary = self._check(
-            t("Добавлять итог (ещё один запрос к модели)"), self.config["auto_summary"]
+            t("Добавлять итог"), self.config["auto_summary"]
         )
         self.export_dir = self._line(self.config["export_dir"])
         self.export_dir.setPlaceholderText(str(self.config.export_dir()))
@@ -300,10 +362,12 @@ class CustomizePage(Page):
             self.detail.addItem(t("Своё, до {0} точек", side), side)
         self.detail.setCurrentIndex(self.detail.findData(side))
         self.detail.currentIndexChanged.connect(self._touch)
-        for box in (self.save_history, self.auto_export, self.auto_summary):
-            card.row("", box)
+        card.row("", self.save_history, t("Прошлые вопросы и ответы видны на экране «История»"))
+        card.row("", self.auto_export, t("Ответы и расшифровка разговора в формате .md"))
+        card.row("", self.auto_summary, t("Краткий вывод в конце записи, ещё один запрос к модели"))
+        card.row("", self.clipboard, t("Текст ждёт в памяти и уходит модели только по вашей команде"))
+        card.advanced()
         card.row(t("Папка для файлов"), self._beside(self.export_dir, choose))
-        card.row(t("Буфер обмена"), self.clipboard)
         card.row(t("Снимать монитор"), self.monitor)
         card.row(t("Чёткость снимка"), self.detail)
         self._sync_session()
@@ -335,7 +399,7 @@ class CustomizePage(Page):
         self.opacity_value.setFixedWidth(40)
         self.opacity.valueChanged.connect(self._on_opacity)
         self.font_size = self._spin(QSpinBox(minimum=8, maximum=24), int(ui["font_size"]))
-        self.masked = self._check(t("Маскировка: мелкий приглушённый текст без рамок"), ui["masked"])
+        self.masked = self._check(t("Маскировка"), ui["masked"])
         self.hidden = self._check(
             t("Скрывать окна {0} от записи экрана", APP_NAME), ui["hide_from_capture"]
         )
@@ -349,23 +413,18 @@ class CustomizePage(Page):
         card.row(t("Прозрачность"), self._beside(self.opacity, self.opacity_value))
         card.row(t("Размер шрифта"), self.font_size)
         self.low_end = self._check(
-            t("Экономия ресурсов: для слабого ноутбука и работы от батареи"), ui["low_end"]
+            t("Экономия ресурсов"), ui["low_end"]
         )
-        self.low_end.setToolTip(t(
-            "Без анимаций и бликов, суфлёр обновляется реже, снимки экрана легче. "
-            "Мелкий текст на снимках модель может разобрать хуже."
-        ))
-        for box in (self.masked, self.hidden, self.low_end):
-            card.row("", box)
+        card.row("", self.hidden, t("Окна не видны в Zoom, Teams и на записи. Проверить можно в «Помощи»"))
+        card.row("", self.low_end, t("Для слабого ноутбука: без анимаций, снимки экрана менее чёткие"))
+        card.row("", self.masked, t("Мелкий приглушённый текст без рамок, незаметный со стороны"))
         return card
 
     def _prompter_card(self) -> Card:
         ui = self.config["ui"]
         card = Card(
             t("Суфлёр"),
-            t("Полоска вверху экрана, под камерой. Чтобы глаза не бегали по строке, выберите узкую "
-            "колонку или короткие фразы. Скорость меняет колесо мыши над полоской, размер букв "
-            "зависит от её высоты."),
+            t("Ответ едет полоской вверху экрана, под камерой, и взгляд остаётся на собеседнике."),
         )
 
         def number(limits, step, suffix, value):
@@ -392,13 +451,9 @@ class CustomizePage(Page):
             )
         self.prompter_column.setCurrentIndex(self.prompter_column.findData(ui["prompter_column"]))
         self.prompter_column.currentIndexChanged.connect(self._sync_prompter)
-        self.prompter_large = self._check(t("Крупные буквы: видно с вытянутой руки"), ui["prompter_large"])
+        self.prompter_large = self._check(t("Крупные буквы"), ui["prompter_large"])
         self.prompter_follow = self._check(t("Прокручивать за голосом"), ui["prompter_follow"])
-        self.prompter_follow.setToolTip(t(
-            "Пока открыт суфлёр, микрофон слушает чтение, и фразы уходят на распознавание из "
-            "раздела «Звук». Замолчите — текст остановится. Если распознавания нет, текст едет с "
-            "обычной скоростью."
-        ))
+        self.prompter_start = self._check(t("Начинать сессию с суфлёра"), ui["prompter_on_start"])
         self.profile = Combo()
         for index in range(len(PROFILE_NAMES)):
             self.profile.addItem(self.config.profile_name(index), index)
@@ -410,28 +465,21 @@ class CustomizePage(Page):
         self._list_monitors(self.prompter_monitor, t("Тот, где окно сессии"), ui["prompter_monitor"])
         self.prompter_monitor.currentIndexChanged.connect(self._touch)
         self.prompter_shift = number(PROMPTER_SHIFT, 10, pixels, ui["prompter_shift"])
-        self.prompter_shift.setToolTip(t(
-            "Если камера не по центру экрана: минус сдвигает влево, плюс вправо. Полоску можно "
-            "двигать и клавишами, которыми двигают окно."
-        ))
-        card.row(t("Показ"), self.prompter_mode)
-        card.row("", self.prompter_follow)
-        card.row("", self.prompter_large)
-        card.row(t("Обычная скорость"), self.prompter_speed)
-        card.row(t("Высота полоски"), self.prompter_height)
-        about = self._note()
-        card.row("", about)
-        about.setText(t(
-            "Место и ширина хранятся отдельно для каждого профиля: сделайте по одному на каждую камеру."
-        ))
-        card.row(t("Профиль"), self.profile)
-        card.row(t("Название"), self.profile_name)
+        card.row("", self.prompter_start)
+        card.row("", self.prompter_follow, t("Вы читаете, и текст едет; вы молчите, и он стоит. Звук с микрофона уходит на распознавание"))
+        card.row("", self.prompter_large, t("Видно с вытянутой руки"))
+        card.row(t("Показ"), self.prompter_mode, t("Короткие фразы сменяются на одном месте, и глаза не бегают"))
+        card.row(t("Скорость"), self.prompter_speed, t("На ходу её меняет колесо мыши над полоской"))
+        card.row(t("Ширина текста"), self.prompter_column, t("Узкая колонка держит взгляд у камеры"))
+        card.row(t("Профиль"), self.profile, t("У каждой камеры свои монитор, место и ширина"))
         card.row(t("Монитор"), self.prompter_monitor)
-        card.row(t("Ширина текста"), self.prompter_column)
+        card.advanced()
+        card.row(t("Название профиля"), self.profile_name)
         card.row(t("Ширина полоски"), self.prompter_width)
+        card.row(t("Высота полоски"), self.prompter_height, t("От неё зависит размер букв"))
         card.row(t("Отступ сверху"), self.prompter_top)
-        card.row(t("Сдвиг вбок"), self.prompter_shift)
-        card.form.setRowVisible(self.prompter_width, not ui["prompter_column"])
+        card.row(t("Сдвиг вбок"), self.prompter_shift, t("Если камера не по центру: минус влево, плюс вправо"))
+        card.show_row(self.prompter_width, not ui["prompter_column"])
         return card
 
     @staticmethod
@@ -451,16 +499,14 @@ class CustomizePage(Page):
             self._timer.start()
 
     def _sync_prompter(self, *_args) -> None:
-        form = self.sections["prompter"].form
-        form.setRowVisible(self.prompter_width, not self.prompter_column.currentData())
+        self.sections["prompter"].show_row(self.prompter_width, not self.prompter_column.currentData())
         self._touch()
 
     def _sound_card(self) -> Card:
         audio = self.config["audio"]
         card = Card(
             t("Звук"),
-            t("Автоответ приходит только на звук компьютера. Ваши фразы с микрофона дают "
-            "контекст. С микрофоном используйте наушники, иначе он услышит и собеседника."),
+            t("Программа слышит разговор и отвечает на вопросы из него."),
         )
         self.source = Combo()
         for value, text in (
@@ -502,50 +548,49 @@ class CustomizePage(Page):
             QSpinBox(minimum=3, maximum=5), max(3, min(5, int(audio["context_phrases"])))
         )
         self.listen_on_start = self._check(
-            t("Начинать слушать вместе с сессией"), audio["listen_on_start"]
+            t("Слушать с начала сессии"), audio["listen_on_start"]
         )
         self.auto_answer = self._check(
-            t("Отвечать автоматически после каждой фразы"), audio["auto_answer"]
+            t("Отвечать самой, без вашей команды"), audio["auto_answer"]
         )
-        card.row(t("Источник"), self.source)
-        card.row(t("Устройство"), self.device)
-        card.row(t("Распознавание"), self.stt_mode)
-        card.row("Base URL", self.stt_url)
-        card.row("API Key", self.stt_key)
-        card.row(t("Модель речи"), self._beside(self.stt_model, self.load_stt))
-        card.row("", self.stt_note)
-        card.row(t("Локальная модель"), self.local_model)
-        card.row(t("Порог громкости"), self.threshold)
-        card.row(t("Фраз в контексте"), self.phrases)
+        self.stt_row = self._beside(self.stt_model, self.load_stt)
         card.row("", self.listen_on_start)
-        card.row("", self.auto_answer)
+        card.row("", self.auto_answer, t("После каждой фразы собеседника. Ваши слова с микрофона ответа не вызывают"))
+        card.row(t("Источник"), self.source, t("С микрофоном нужны наушники, иначе он услышит и собеседника"))
+        card.row(t("Модель речи"), self.stt_row, t("Превращает речь в текст. Без неё программа не слышит"))
+        card.row(t("Локальная модель"), self.local_model, t("Скачается при первом использовании"))
+        card.row("", self.stt_note)
+        card.advanced()
+        card.row(t("Распознавание"), self.stt_mode)
+        card.row("Base URL", self.stt_url, t("Сервис распознавания может быть другим, чем у основной модели"))
+        card.row(t("API-ключ"), self.stt_key)
+        card.row(t("Устройство"), self.device)
+        card.row(t("Порог громкости"), self.threshold, t("Речь не слышна — уменьшите. Мешает шум — увеличьте"))
+        card.row(t("Фраз в контексте"), self.phrases, t("Сколько последних фраз модель видит вместе с вопросом"))
         return card
 
     def _voice_card(self) -> Card:
         card = Card(
             t("Управление голосом"),
-            t("Начните фразу с обращения и сразу, без паузы, скажите команду или вопрос. Если слово "
-            "часто звучит в разговоре и мешает, впишите своё. Список команд — в «Помощи». Пока режим "
-            "включён, фразы с микрофона уходят на распознавание, выбранное в разделе «Звук»."),
+            t("Скажите обращение и сразу, без паузы, команду или вопрос. Список команд — в «Помощи»."),
         )
         self.voice_name = self._line(self.config["voice"]["name"])
         self.voice_name.setPlaceholderText(voice.call_word(""))
         self.voice_start = self._check(
-            t("Включать вместе с сессией"), self.config["voice"]["with_session"]
+            t("Включать с начала сессии"), self.config["voice"]["with_session"]
         )
-        card.row(t("Обращение"), self.voice_name)
-        card.row("", self.voice_start)
+        card.row("", self.voice_start, t("Пока режим включён, фразы с микрофона уходят на распознавание"))
+        card.row(t("Обращение"), self.voice_name, t("Слово часто звучит в разговоре и мешает? Впишите своё"))
         return card
 
     def _web_card(self) -> Card:
         web = self.config["web"]
         card = Card(
             t("Поиск в сети"),
-            t("Перед ответом программа ищет по вашему вопросу и показывает источники. Включается "
-            "глобусом в окне сессии. Текст вопроса, а при включённом звуке и услышанная фраза, "
-            "уходит выбранному поисковику."),
+            t("Перед ответом программа ищет по вашему вопросу и показывает источники. Текст вопроса "
+            "или услышанная фраза уходит поисковику."),
         )
-        self.web_on = self._check(t("Включать в начале сессии"), web["enabled"])
+        self.web_on = self._check(t("Включать с начала сессии"), web["enabled"])
         self.web_links = self._check(t("Читать страницы по ссылкам из вопроса"), web["read_links"])
         self.web_provider = Combo()
         for value, title in PROVIDERS.items():
@@ -558,27 +603,26 @@ class CustomizePage(Page):
         get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(TAVILY_PAGE)))
         self.web_key_row = self._beside(self.web_key, get)
         self.web_results = self._spin(QSpinBox(minimum=3, maximum=5), web["results"])
-        card.row("", self.web_on)
-        card.row("", self.web_links)
+        card.row("", self.web_on, t("В окне сессии поиск включает и выключает глобус"))
+        card.row("", self.web_links, t("Работает и без поиска, если в вопросе есть адрес страницы"))
         card.row(t("Поисковик"), self.web_provider)
-        card.row("API Key", self.web_key_row)
+        card.row(t("API-ключ"), self.web_key_row)
+        card.advanced()
         card.row(t("Результатов"), self.web_results)
         return card
 
     def _sync_web(self, *_args) -> None:
-        form = self.sections["web"].form
-        form.setRowVisible(self.web_key_row, self.web_provider.currentData() == "tavily")
+        self.sections["web"].show_row(self.web_key_row, self.web_provider.currentData() == "tavily")
         self._touch()
 
     def _scholar_card(self) -> Card:
         scholar = self.config["scholar"]
         card = Card(
             t("Научный поиск"),
-            t("Перед ответом программа ищет статьи по вашему вопросу и просит модель ссылаться "
-            "только на найденное. Включается шапочкой в окне сессии. Текст вопроса, а при включённом звуке и "
-            "услышанная фраза, уходит выбранному каталогу. На английском находится больше."),
+            t("Перед ответом программа ищет статьи и просит модель ссылаться только на них. Текст "
+            "вопроса или услышанная фраза уходит каталогу."),
         )
-        self.scholar_on = self._check(t("Включать в начале сессии"), scholar["enabled"])
+        self.scholar_on = self._check(t("Включать с начала сессии"), scholar["enabled"])
         self.scholar_provider = Combo()
         for value, title in CATALOGS.items():
             self.scholar_provider.addItem(title, value)
@@ -590,8 +634,9 @@ class CustomizePage(Page):
         self.scholar_years.addItem(t("Последние {0} лет", RECENT_YEARS), True)
         self.scholar_years.setCurrentIndex(int(scholar["recent"]))
         self.scholar_years.currentIndexChanged.connect(self._touch)
-        card.row("", self.scholar_on)
-        card.row(t("Каталог"), self.scholar_provider)
+        card.row("", self.scholar_on, t("В окне сессии его включает и выключает шапочка"))
+        card.row(t("Каталог"), self.scholar_provider, t("Ключ не нужен. На английском находится больше"))
+        card.advanced()
         card.row(t("Статей"), self.scholar_results)
         card.row(t("Годы"), self.scholar_years)
         return card
@@ -600,9 +645,7 @@ class CustomizePage(Page):
         chosen = self.config["materials"]
         card = Card(
             t("Материалы"),
-            t("Обычно фрагменты ищутся по словам и на этом компьютере. Поиск по смыслу находит и то, "
-            "что сказано другими словами, но для него все фрагменты больших файлов уходят "
-            "выбранному провайдеру, а потом и каждый вопрос."),
+            t("Файлы добавляются на главной. Здесь — как искать в них ответ."),
         )
         self.semantic = self._check(t("Искать и по смыслу"), chosen["semantic"])
         self.semantic.toggled.connect(self._sync_materials)
@@ -622,25 +665,23 @@ class CustomizePage(Page):
         self.load_embed.clicked.connect(self._fetch_embed)
         self.embed_note, self.materials_note = self._note(), self._note()
         self.past_sessions = self._check(
-            t("Учитывать прошлые сессии (файлы .md из папки записей)"), chosen["past_sessions"]
+            t("Учитывать прошлые сессии"), chosen["past_sessions"]
         )
-        self.past_sessions.setToolTip(t(
-            "К вопросу добавляются подходящие фрагменты прошлых записей, они уходят модели. При "
-            "поиске по смыслу все записи из папки уходят и провайдеру эмбеддингов."
-        ))
         self.embed_row = self._beside(self.embed_model, self.load_embed)
-        card.row("", self.past_sessions)
-        card.row("", self.semantic)
-        card.row(t("Провайдер"), self.embed_provider)
-        card.row("Model ID", self.embed_row)
-        card.row("", self.embed_note)
+        card.row("", self.past_sessions, t("Подходящие места из сохранённых записей уходят модели вместе с вопросом"))
+        card.row("", self.semantic, t("Находит и сказанное другими словами. Файлы, записи сессий и вопросы уходят сервису поиска"))
         card.row("", self.materials_note)
+        card.advanced()
+        card.row(t("Сервис поиска"), self.embed_provider)
+        card.row(t("Модель"), self.embed_row)
+        card.row("", self.embed_note)
         return card
 
     def _sync_materials(self, *_args) -> None:
-        form, on = self.sections["materials"].form, self.semantic.isChecked()
-        form.setRowVisible(self.embed_provider, on)
-        form.setRowVisible(self.embed_row, on)
+        card, on = self.sections["materials"], self.semantic.isChecked()
+        card.show_row(self.embed_provider, on)
+        card.show_row(self.embed_row, on)
+        card.fold.setVisible(on)
         if not on:
             self.embed_note.setText("")
         self._touch()
@@ -665,12 +706,12 @@ class CustomizePage(Page):
     def _updates_card(self) -> Card:
         card = Card(t("Обновления"), t("Установлена версия {0}.", APP_VERSION))
         self.auto_update = self._check(
-            t("Скачивать новые версии и ставить при запуске"), self.config["auto_update"]
+            t("Обновлять автоматически"), self.config["auto_update"]
         )
         check = Button(t("Проверить сейчас"))
         check.clicked.connect(self.update_check_requested)
         self.update_note = self._note()
-        card.row("", self.auto_update)
+        card.row("", self.auto_update, t("Новая версия скачается сама и поставится при следующем запуске"))
         card.row("", check)
         card.row("", self.update_note)
         return card
@@ -680,18 +721,25 @@ class CustomizePage(Page):
             self.update_note.setText(text)
 
     def _hotkeys_card(self) -> Card:
-        card = Card(t("Горячие клавиши"), t("Нажмите на сочетание, чтобы заменить его."))
+        card = Card(
+            t("Горячие клавиши"),
+            t("Нажмите на сочетание, чтобы заменить его. Сочетания с одним Ctrl и стрелками работают, "
+              "только пока окно сессии на экране, и не мешают другим программам, когда оно скрыто."),
+        )
+        self.hotkey_note = self._note()
+        card.row("", self.hotkey_note)
         self.hotkeys: dict[str, HotkeyField] = {}
-        for action, title in HOTKEY_TITLES.items():
-            title = t(title)
+        rare = [name for name in HOTKEY_TITLES if name not in MAIN_KEYS]
+        for action in (*MAIN_KEYS, *rare):
+            if action == rare[0]:
+                card.advanced()
+            title = t(HOTKEY_TITLES[action])
             field = HotkeyField(self.config["hotkeys"][action])
             field.setAccessibleName(title)
             field.recording.connect(self.recording)
             field.picked.connect(lambda combo, name=action: self._set_hotkey(name, combo))
             self.hotkeys[action] = field
             card.row(title, field)
-        self.hotkey_note = self._note()
-        card.row("", self.hotkey_note)
         return card
 
     # --- заготовки полей ---------------------------------------------------
@@ -713,6 +761,7 @@ class CustomizePage(Page):
         box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         box.wheelEvent = lambda event: event.ignore()
+        box.setFixedWidth(150)
         box.setValue(value)
         box.valueChanged.connect(self._touch)
         return box
@@ -804,6 +853,7 @@ class CustomizePage(Page):
             prompter_monitor=self.prompter_monitor.currentData(),
             prompter_shift=self.prompter_shift.value(),
             prompter_follow=self.prompter_follow.isChecked(),
+            prompter_on_start=self.prompter_start.isChecked(),
             low_end=self.low_end.isChecked(),
         )
         config.store_profile(self.profile_name.text().strip())
@@ -878,6 +928,9 @@ class CustomizePage(Page):
         self.model.clear()
         self.model.setEditText(item["model"])
         self.model_note.setText("")
+        self.key_page.setVisible(name in KEY_PAGES)
+        if not self.base_url.text():  # без адреса не начать, поэтому поле сразу на виду
+            self.sections["model"].fold.open()
         self._loading = was
 
     def _switch_provider(self, name: str) -> None:
@@ -891,6 +944,10 @@ class CustomizePage(Page):
         for widget in (self.stt_url, self.stt_key, self.stt_model, self.load_stt):
             widget.setEnabled(cloud)
         self.local_model.setEnabled(not cloud)
+        card = self.sections["sound"]
+        for field in (self.stt_row, self.stt_url, self.stt_key):
+            card.show_row(field, cloud)
+        card.show_row(self.local_model, not cloud)
         self._touch()
 
     def _set_hotkey(self, action: str, combo: str) -> None:
@@ -988,8 +1045,20 @@ class CustomizePage(Page):
         self._touch()
         note.setText(t("Моделей: {0}. Выберите из списка или впишите ID.", len(models)))
 
+    def set_starter(self, name: str, on: bool) -> None:
+        """Плитка на главной меняет тот же переключатель, что и здесь."""
+        {
+            "sound": self.listen_on_start, "web": self.web_on, "scholar": self.scholar_on,
+            "prompter": self.prompter_start,
+        }[name].setChecked(on)
+
     def reveal(self, section: str) -> None:
         card = self.sections.get(section)
+        for number, (_, _, names) in enumerate(TABS):
+            if section in names:
+                self.open_tab(number)
+        if section == "sound" and not self.config.stt_key() and not is_local(self.stt_url.text()):
+            card.fold.open()  # ключ и адрес распознавания лежат там
         # Раскладка новой страницы готова только после показа.
         QTimer.singleShot(
             0, lambda: self.verticalScrollBar().setValue(card.y() - 12 if card else 0)
@@ -997,5 +1066,8 @@ class CustomizePage(Page):
 
     def showEvent(self, event):
         super().showEvent(event)
+        height = self.head.sizeHint().height()  # точная высота известна, когда применён стиль
+        self.setViewportMargins(0, height, 0, 0)
+        self.head.setGeometry(0, 0, self.width(), height)
         self.sync()
         self.load_devices()

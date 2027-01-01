@@ -5,10 +5,10 @@ import time
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen,
+    QActionGroup, QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen,
 )
 from PyQt6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider,
+    QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider,
     QVBoxLayout, QWidget,
 )
 
@@ -19,7 +19,7 @@ from core.llm_client import short_name
 from ui import theme
 from ui.chat import COLUMN, PADDING, Chat, QuestionField, Welcome, tool
 from ui.markdown import code_blocks
-from ui.widgets import HoverButton
+from ui.widgets import HoverButton, pretty
 from ui.prompter import LARGE, MARGINS, SOFT, Prompter
 
 MIN_OPACITY, MAX_OPACITY = 15, 100
@@ -134,6 +134,8 @@ class Overlay(QWidget):
     follow_requested = pyqtSignal()
     prompter_switched = pyqtSignal()
     prompter_moved = pyqtSignal()
+    add_screenshot_requested = pyqtSignal()
+    shown = pyqtSignal(bool)
 
     def __init__(self, ui: dict):
         super().__init__(
@@ -154,7 +156,13 @@ class Overlay(QWidget):
         self._limit = 440
         self._position = ""
         self._model = ""
+        self.keys: dict[str, str] = {}  # действие → сочетание, для подсказок
+        self._tips: dict = {}           # кнопка → подсказка и действие
+        self._brevity = ""
+        self._routing = False
         self._busy = False
+        self._notice_timer = QTimer(self, singleShot=True)
+        self._notice_timer.timeout.connect(self._show_model)
         self._fitting = False
         self._current = 0
         self.setWindowTitle(APP_NAME)
@@ -165,8 +173,6 @@ class Overlay(QWidget):
         # Markdown перерисовывается не чаще ~15 раз в секунду, даже если текст идёт быстрее.
         self._render_timer = QTimer(self, singleShot=True, interval=RENDER)
         self._render_timer.timeout.connect(self._render_last)
-        self._notice_timer = QTimer(self, singleShot=True)
-        self._notice_timer.timeout.connect(self._show_model)
         self._restore_geometry()
         self.apply_ui()
 
@@ -177,7 +183,7 @@ class Overlay(QWidget):
         root.setContentsMargins(1, 1, 1, 1)
         root.setSpacing(0)
 
-        # Статус-бар: звук, клики сквозь окно, модель, настройки, закрыть.
+        # Статус-бар. Микрофон и клики сквозь окно появляются, только пока включены.
         self.bar = bar = StatusBar()
         bar.double_clicked.connect(self.toggle_size)
         row = QHBoxLayout(bar)
@@ -186,25 +192,22 @@ class Overlay(QWidget):
         self.dot = tool(self.listen_requested.emit)
         self.mic = tool(self.voice_requested.emit)
         self.pointer = tool(self.click_through_requested.emit)
-        self.pointer.setToolTip(t("Клики сквозь окно. Вернуть можно только горячей клавишей"))
+        self._tip(self.pointer, t("Клики проходят сквозь окно"), "click_through")
         self.model = ElidedLabel()
         self.model.setObjectName("model")
         # Подпись не перехватывает мышь, чтобы за неё тоже можно было тащить окно.
         self.model.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.fresh = tool(self.clear_requested.emit, t("Начать разговор заново"))
-        self.strip = tool(self.toggle_prompter, t("Суфлёр: полоска вверху экрана"))
         self.size_button = tool(self.toggle_size)
-        self.glass = tool(self._toggle_glass, t("Прозрачность. Ещё можно Ctrl + колесо мыши"))
-        self.gear = tool(self.settings_requested.emit, t("Открыть {0}", APP_NAME))
-        self.cross = tool(self.hide, t("Скрыть"))
+        self.glass = tool(self._toggle_glass, t("Прозрачность (Ctrl + колесо мыши)"))
+        self.more = tool(self._open_menu, t("Ещё"))
+        self.cross = tool(self.hide)
+        self._tip(self.cross, t("Скрыть"), "toggle")
         for widget in (self.dot, self.mic, self.pointer):
             row.addWidget(widget)
         row.addWidget(self.model, 1)
-        row.addWidget(self.fresh)
-        row.addWidget(self.strip)
-        row.addWidget(self.size_button)
         row.addWidget(self.glass)
-        row.addWidget(self.gear)
+        row.addWidget(self.size_button)
+        row.addWidget(self.more)
         row.addWidget(self.cross)
         root.addWidget(bar)
 
@@ -227,7 +230,7 @@ class Overlay(QWidget):
         # Лента разговора, под ней строка о том, что происходит прямо сейчас.
         self.chat = Chat(Welcome([
             ("camera", t("Вопрос по экрану"), self.screenshot_requested.emit),
-            ("dot", t("Слушать звук"), self.listen_requested.emit),
+            ("sound", t("Слушать звук"), self.listen_requested.emit),
             ("file", t("Разобрать буфер"), self.clipboard_requested.emit),
         ]))
         self.chat.copy_requested.connect(self.copy_requested)
@@ -261,24 +264,22 @@ class Overlay(QWidget):
         column.addWidget(self.input)
         tools = QHBoxLayout()
         tools.setSpacing(2)
-        self.camera = tool(self.screenshot_requested.emit, t("Вопрос по экрану"))
+        self.camera = tool(self.screenshot_requested.emit)
+        self._tip(self.camera, t("Вопрос по экрану"), "screenshot")
         tools.addWidget(self.camera)
-        self.star = tool(self._toggle_smart, t("Отвечать умной моделью"))
-        self.star.setCheckable(True)
-        tools.addWidget(self.star)
         self.globe = tool(self.toggle_web)
         self.globe.setCheckable(True)
         tools.addWidget(self.globe)
         self.cap = tool(self.toggle_scholar)
         self.cap.setCheckable(True)
         tools.addWidget(self.cap)
-        self.styles = QButtonGroup(self)
-        for number, (value, (title, _)) in enumerate(BREVITY.items()):
-            button = QPushButton(t(title), checkable=True)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.clicked.connect(lambda _checked, v=value: self.brevity_selected.emit(v))
-            self.styles.addButton(button, number)
-            tools.addWidget(button)
+        self.strip = tool(self.toggle_prompter)
+        self._tip(self.strip, t("Суфлёр"), "prompter")
+        tools.addWidget(self.strip)
+        # Звезда видна, только пока умная модель включена; включают её в меню.
+        self.star = tool(self._toggle_smart, t("Отвечает умная модель. Нажмите, чтобы выключить"))
+        self.star.hide()
+        tools.addWidget(self.star)
         # Что уйдёт вместе со следующим вопросом.
         self.attached = ElidedLabel()
         self.attached.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -297,9 +298,62 @@ class Overlay(QWidget):
         self.prompter.hide()
         root.addWidget(self.prompter, 1)
         self._listening = self._voice = False
+        self.pointer.hide()
+        self.set_listening(False)
         self.set_voice(False)
         self.set_web(False)
         self.set_scholar(False)
+
+    def _tip(self, button, text: str, action: str = "") -> None:
+        """Подсказка: название и сочетание, которое назначено сейчас."""
+        self._tips[button] = text, action
+        key = self.keys.get(action)
+        button.setToolTip(f"{text} ({pretty(key)})" if key else text)
+        button.setAccessibleName(text)
+
+    def set_keys(self, keys: dict[str, str]) -> None:
+        self.keys = keys
+        for button, (text, action) in self._tips.items():
+            self._tip(button, text, action)
+        self.prompter.set_keys(keys)
+
+    def build_menu(self) -> QMenu:
+        """Действия, которые нужны реже."""
+        menu = QMenu(self)
+        menu.setStyleSheet(theme.menu_qss())
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        def add(text: str, slot, action: str = "", on: bool | None = None):
+            key = self.keys.get(action)
+            item = menu.addAction(f"{text}\t{pretty(key)}" if key else text, slot)
+            if on is not None:
+                item.setCheckable(True)
+                item.setChecked(on)
+            return item
+
+        add(t("Новый разговор"), self.clear_requested.emit)
+        menu.addSeparator()
+        menu.addAction(t("Длина ответа")).setEnabled(False)
+        lengths = QActionGroup(menu)
+        for value, (title, _) in BREVITY.items():
+            item = add(t(title), lambda v=value: self.brevity_selected.emit(v), "", value == self._brevity)
+            lengths.addAction(item)
+        menu.addSeparator()
+        if self._routing:
+            add(t("Отвечать умной моделью"), self._toggle_smart, "", self.smart)
+        add(t("Управлять голосом"), self.voice_requested.emit, "voice", self._voice)
+        add(t("Клики сквозь окно"), self.click_through_requested.emit, "click_through", self.click_through)
+        menu.addSeparator()
+        add(t("Добавить снимок"), self.add_screenshot_requested.emit, "add_screenshot")
+        add(t("Разобрать буфер"), self.clipboard_requested.emit, "ask_clipboard")
+        menu.addSeparator()
+        add(t("Открыть {0}", APP_NAME), self.settings_requested.emit)
+        return menu
+
+    def _open_menu(self) -> None:
+        menu = self.build_menu()
+        corner = self.more.mapToGlobal(QPoint(self.more.width(), self.more.height() + 4))
+        menu.popup(corner - QPoint(menu.sizeHint().width(), 0))
 
     def _toggle_smart(self) -> None:
         self.set_smart(not self.smart)
@@ -307,7 +361,7 @@ class Overlay(QWidget):
 
     def set_smart(self, on: bool) -> None:
         self.smart = on
-        self.star.setChecked(on)
+        self.star.setVisible(on)
         self._paint_icons()
 
     def toggle_web(self) -> None:
@@ -317,9 +371,7 @@ class Overlay(QWidget):
     def set_web(self, on: bool) -> None:
         self.web = on
         self.globe.setChecked(on)
-        tip = t("Поиск в сети включён") if on else t("Поиск в сети выключен")
-        self.globe.setToolTip(tip)
-        self.globe.setAccessibleName(tip)
+        self._tip(self.globe, t("Поиск в сети включён") if on else t("Поиск в сети"), "web")
         self._paint_icons()
 
     def toggle_scholar(self) -> None:
@@ -329,19 +381,17 @@ class Overlay(QWidget):
     def set_scholar(self, on: bool) -> None:
         self.scholar = on
         self.cap.setChecked(on)
-        tip = t("Научный поиск включён") if on else t("Научный поиск выключен")
-        self.cap.setToolTip(tip)
-        self.cap.setAccessibleName(tip)
+        self._tip(self.cap, t("Научный поиск включён") if on else t("Научный поиск"), "scholar")
         self._paint_icons()
 
     def set_routing(self, enabled: bool) -> None:
         """Без автовыбора модель одна, и переключать нечего."""
-        self.star.setVisible(enabled)
+        self._routing = enabled
         if not enabled and self.smart:
             self.set_smart(False)
 
     def set_brevity(self, value: str) -> None:
-        self.styles.button(list(BREVITY).index(value)).setChecked(True)
+        self._brevity = value
 
     def set_attached(self, text: str) -> None:
         self.attached.set_full_text(text)
@@ -377,15 +427,14 @@ class Overlay(QWidget):
         c = theme.COLOR
         idle = c["masked-text"] if self.ui["masked"] else c["text-muted"]
         self.glass.setIcon(theme.icon("opacity", idle))
-        self.gear.setIcon(theme.icon("settings", idle))
+        self.more.setIcon(theme.icon("more", idle))
         self.cross.setIcon(theme.icon("close", idle))
-        self.fresh.setIcon(theme.icon("new", idle))
         big = self.ui["expanded"]
         self.size_button.setIcon(theme.icon("shrink" if big else "expand", idle))
-        self.size_button.setToolTip(t("Маленькое окно") if big else t("Большое окно"))
+        self._tip(self.size_button, t("Маленькое окно") if big else t("Большое окно"), "expand")
         self.camera.setIcon(theme.icon("camera", idle))
         self.strip.setIcon(theme.icon("prompter", idle))
-        self.star.setIcon(theme.icon("star", c["accent"] if self.smart else idle, self.smart))
+        self.star.setIcon(theme.icon("star", c["accent"], True))
         self.globe.setIcon(theme.icon("globe", c["accent"] if self.web else idle))
         self.cap.setIcon(theme.icon("scholar", c["accent"] if self.scholar else idle))
         self.prompter.look(self.ui["masked"], idle)
@@ -395,15 +444,11 @@ class Overlay(QWidget):
         ))
         self.send.setToolTip(t("Остановить ответ") if self._busy else t("Отправить"))
         self.dot.setIcon(
-            theme.icon("dot", c["listening"] if self._listening else c["border-input"])
+            theme.icon("sound", c["listening"] if self._listening else idle)
         )
-        self.mic.setIcon(theme.icon("mic", c["listening"] if self._voice else c["border-input"]))
+        self.mic.setIcon(theme.icon("mic", c["listening"]))
         self.prompter.mic.setIcon(theme.icon("mic", c["listening"]))
-        self.pointer.setIcon(
-            theme.icon("pointer", c["warning"], True)
-            if self.click_through
-            else theme.icon("pointer", c["border-input"])
-        )
+        self.pointer.setIcon(theme.icon("pointer", c["warning"], True))
 
     def set_opacity(self, percent: float) -> None:
         self.ui["opacity"] = int(max(MIN_OPACITY, min(MAX_OPACITY, percent)))
@@ -475,6 +520,7 @@ class Overlay(QWidget):
             # Иначе нажатия продолжали бы уходить в спрятанное поле ввода.
             winapi.release_focus(int(self.winId()))
         self.bottom.setVisible(not enabled and not self.prompting)
+        self.pointer.setVisible(enabled)
         if enabled:
             self.glass_row.hide()
         self._paint_icons()
@@ -482,32 +528,48 @@ class Overlay(QWidget):
 
     def set_listening(self, active: bool) -> None:
         self._listening = active
-        self.dot.setToolTip(t("Слушаю системный звук") if active else t("Слушать системный звук"))
+        self._tip(self.dot, t("Не слушать звук") if active else t("Слушать звук"), "listen")
         self._paint_icons()
+        self._refresh_status()
 
     def set_voice(self, active: bool) -> None:
         """Пока микрофон включён, его значок виден в любом размере окна."""
         self._voice = active
-        self.mic.setToolTip(t("Выключить управление голосом") if active else t("Управлять голосом"))
+        self._tip(self.mic, t("Выключить управление голосом"), "voice")
+        self.mic.setVisible(active)
         self.prompter.set_voice(active)
         self._paint_icons()
+        self._refresh_status()
 
     def set_model(self, name: str, role: str = "") -> None:
         """Коротко, кто отвечает. Полное имя стоит под самим ответом."""
         self._model = short_name(name)
         if role == "fallback":
-            self._model = f"{t('резерв')} · {self._model}"
+            self._model = t("резервная {0}", self._model)
         self.prompter.set_label(self._model)
         self._show_model()
 
     def set_position(self, text: str) -> None:
         self._position = text
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
         if not self._notice_timer.isActive():
             self._show_model()
 
+    def _mode(self) -> str:
+        """Чем программа занята, обычными словами."""
+        if self._busy:
+            return t("Отвечаю")
+        if self._voice:
+            return t("Жду команду голосом")
+        return t("Слушаю разговор") if self._listening else t("Готов")
+
     def _show_model(self) -> None:
-        name = self._model or t("модель не выбрана")
-        self.model.set_full_text(f"{name}  ·  {self._position}" if self._position else name)
+        parts = [self._mode(), self._model or t("модель не выбрана"), self._position]
+        text = "  ·  ".join(part for part in parts if part)
+        self.model.set_full_text(text)
+        self.bar.setToolTip(text)  # в малом окне строка не помещается целиком
 
     def notice(self, text: str, msec: int = 1500) -> None:
         """Короткое сообщение на месте имени модели."""
@@ -570,6 +632,7 @@ class Overlay(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self._paint_icons()
+        self._refresh_status()
 
     def current_answer(self) -> str:
         return self.chat.turns[self._current].turn.answer if self.chat.turns else ""
@@ -791,12 +854,14 @@ class Overlay(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.shown.emit(True)
         self._fit()
         if self.prompting:
             self.prompter_switched.emit()
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self.shown.emit(False)
         if self.prompting:
             self.prompter_switched.emit()
 

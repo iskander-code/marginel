@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.2.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -91,7 +91,7 @@ LANGUAGES: dict[str, str] = {
 }
 
 DEFAULTS: dict = {
-    "version": 4,
+    "version": 5,
     "provider": "Google Gemini",
     # У каждого провайдера свои адрес, ключ и модель, чтобы переключение их не стирало.
     "providers": {
@@ -179,13 +179,14 @@ DEFAULTS: dict = {
         "prompter_monitor": "",  # пусто — тот, где окно сессии
         "prompter_shift": 0,  # сдвиг от середины, если камера не по центру
         "prompter_follow": False,  # прокрутка идёт за голосом
+        "prompter_on_start": False,  # сессия открывается сразу полоской
         "prompter_profile": 0,
         "prompter_profiles": [],  # место и ширина под каждую камеру, см. PROFILE_KEYS
         "low_end": False,  # экономия: меньше кадров, без анимаций, снимки легче
     },
     "hotkeys": {
         "toggle": "Ctrl+\\",
-        "screenshot": "Ctrl+Shift+S",
+        "screenshot": "Ctrl+Enter",
         "add_screenshot": "Ctrl+Alt+S",
         "ask_clipboard": "Ctrl+Alt+V",
         "focus_input": "Ctrl+Alt+A",
@@ -194,25 +195,34 @@ DEFAULTS: dict = {
         "voice_done": "Ctrl+Alt+D",
         "web": "Ctrl+Alt+G",
         "scholar": "Ctrl+Alt+H",
-        "click_through": "Ctrl+Shift+C",
+        "click_through": "Ctrl+M",
         "expand": "Ctrl+Alt+Enter",
         "prompter": "Ctrl+Shift+T",
         "prompter_pause": "Ctrl+Shift+Space",
         "prompter_follow": "Ctrl+Alt+F",
         "prompter_profile": "Ctrl+Alt+P",
-        "previous": "Ctrl+Alt+Left",
-        "next": "Ctrl+Alt+Right",
-        "scroll_up": "Ctrl+Alt+PageUp",
-        "scroll_down": "Ctrl+Alt+PageDown",
+        "previous": "Ctrl+[",
+        "next": "Ctrl+]",
+        "scroll_up": "Ctrl+Shift+Up",
+        "scroll_down": "Ctrl+Shift+Down",
         "copy_code": "Ctrl+Alt+C",
         "opacity_up": "Ctrl+Alt+Up",
         "opacity_down": "Ctrl+Alt+Down",
-        "move_left": "Ctrl+Alt+Shift+Left",
-        "move_right": "Ctrl+Alt+Shift+Right",
-        "move_up": "Ctrl+Alt+Shift+Up",
-        "move_down": "Ctrl+Alt+Shift+Down",
-        "wipe": "Ctrl+Alt+Backspace",
+        "move_left": "Ctrl+Left",
+        "move_right": "Ctrl+Right",
+        "move_up": "Ctrl+Up",
+        "move_down": "Ctrl+Down",
+        "wipe": "Ctrl+Shift+E",
     },
+}
+# Сочетания по умолчанию до версии 2.2: меняем только их, свои у пользователя остаются.
+_OLD_HOTKEYS = {
+    "screenshot": "Ctrl+Shift+S", "click_through": "Ctrl+Shift+C",
+    "previous": "Ctrl+Alt+Left", "next": "Ctrl+Alt+Right",
+    "scroll_up": "Ctrl+Alt+PageUp", "scroll_down": "Ctrl+Alt+PageDown",
+    "move_left": "Ctrl+Alt+Shift+Left", "move_right": "Ctrl+Alt+Shift+Right",
+    "move_up": "Ctrl+Alt+Shift+Up", "move_down": "Ctrl+Alt+Shift+Down",
+    "wipe": "Ctrl+Alt+Backspace",
 }
 PROMPTER_SPEED = (40, 400)  # слов в минуту
 PROMPTER_WIDTH = (320, 2400)
@@ -304,6 +314,8 @@ class Config:
             version = 1
         if version < 4:
             self._upgrade(raw)
+        if version < 5:
+            self._upgrade_hotkeys()
         self.data["version"] = DEFAULTS["version"]
         self._repair()
 
@@ -358,6 +370,13 @@ class Config:
                     own = str(mode.get("prompt") or "").strip()
                     parts = (self.data["system_prompt"].strip(), own)
                     self.data["system_prompt"] = "\n\n".join(p for p in parts if p)
+
+    def _upgrade_hotkeys(self) -> None:
+        keys = self.data["hotkeys"]
+        for action, old in _OLD_HOTKEYS.items():
+            new = DEFAULTS["hotkeys"][action]
+            if keys.get(action) == old and new.lower() not in (str(k).lower() for k in keys.values()):
+                keys[action] = new
 
     def _repair(self) -> None:
         data = self.data

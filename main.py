@@ -164,12 +164,11 @@ class Turn:
     mixed: int = 0  # сколько фрагментов материалов ушло с вопросом
 
     def info(self) -> str:
-        parts = [t("резерв")] if self.role == "fallback" else []
-        parts.append(self.model)
+        parts = [t("резервная {0}", self.model) if self.role == "fallback" else self.model]
         if self.wait:
-            parts.append(t("{0} с", decimal(self.wait)))
+            parts.append(t("первые слова через {0} с", decimal(self.wait)))
         if self.mixed:
-            parts.append(plural(self.mixed, "фрагмент", "фрагмента", "фрагментов"))
+            parts.append(t("из файлов: {0}", plural(self.mixed, "фрагмент", "фрагмента", "фрагментов")))
         return "  ·  ".join(parts)
 
 
@@ -270,6 +269,9 @@ class Controller(QObject):
         self.overlay.answer_heard_requested.connect(self.answer_heard_now)
         self.overlay.brevity_selected.connect(self.select_brevity)
         self.overlay.screenshot_requested.connect(self.ask_screenshot)
+        self.overlay.add_screenshot_requested.connect(self.add_screenshot)
+        self.overlay.shown.connect(self._on_overlay_shown)
+        self.overlay.set_keys(self.config["hotkeys"])
         self.overlay.clipboard_requested.connect(self.ask_clipboard)
         self.overlay.stop_requested.connect(self.stop_answer)
         self.overlay.retry_requested.connect(self.retry)
@@ -296,6 +298,7 @@ class Controller(QObject):
         home.brevity_selected.connect(self.select_brevity)
         home.language_selected.connect(self.select_language)
         home.files_changed.connect(self.set_files)
+        home.starter_changed.connect(self.launcher.customize.set_starter)
         customize = self.launcher.customize
         customize.changed.connect(self.apply_settings)
         customize.opacity_changed.connect(self.set_opacity)
@@ -373,6 +376,8 @@ class Controller(QObject):
         self.launcher.hide()
         self.overlay.show()
         self.overlay.raise_()
+        if fresh and self.config["ui"]["prompter_on_start"] and not self.overlay.prompting:
+            self.overlay.toggle_prompter()
         if fresh and self.config["audio"]["listen_on_start"] and not self._sound_problem():
             self.start_listening()
         if fresh and self.config["voice"]["with_session"]:
@@ -491,6 +496,7 @@ class Controller(QObject):
         if not self.request:
             self._show_next_model()
         self.overlay.apply_ui()
+        self.overlay.set_keys(self.config["hotkeys"])
         self.guard.set_enabled(self.config["ui"]["hide_from_capture"])
         self.launcher.home.refresh()
         if not self.config["clipboard_watch"]:
@@ -636,6 +642,14 @@ class Controller(QObject):
         problem = self._sound_problem()
         home.sound.set_state(problem or t("Готов"), "warning" if problem else "listening")
         llm = self.config.routes()[0]
+        if not llm["base_url"].strip():
+            home.show_step(t("Остался один шаг: укажите адрес сервиса."), t("Указать адрес"))
+        elif not llm["api_key"] and not is_local(llm["base_url"]):
+            home.show_step(t("Остался один шаг: добавьте API-ключ."), t("Добавить ключ"))
+        elif not llm["model"]:
+            home.show_step(t("Остался один шаг: выберите модель."), t("Выбрать модель"))
+        else:
+            home.show_step("")
         spares = len(self.config.routes()) - 1
         current = (llm["provider"], llm["base_url"], llm["api_key"], llm["model"], spares)
         if not llm["base_url"].strip() or (not llm["api_key"] and not is_local(llm["base_url"])):
@@ -670,7 +684,7 @@ class Controller(QObject):
             self._checked = None  # при следующем открытии проверим снова
             status.set_state(error.splitlines()[0], "danger")
         elif not model:
-            status.set_state(t("{0} подключён, выберите модель", provider), "warning")
+            status.set_state(t("{0}: выберите модель", provider), "warning")
         elif models and model.removeprefix("models/") not in models:
             status.set_state(t("{0}: нет в списке провайдера", model), "warning")
         else:
@@ -691,7 +705,7 @@ class Controller(QObject):
     # --- горячие клавиши ---------------------------------------------------
 
     def _start_hotkeys(self) -> None:
-        self.hotkeys = HotkeyManager(self.config["hotkeys"], self)
+        self.hotkeys = HotkeyManager(self.config["hotkeys"], self, self.overlay.isVisible())
         self.hotkeys.pressed.connect(self.on_hotkey)
         self.hotkeys.problem.connect(self._on_hotkey_problem)
         self.hotkeys.start()
@@ -703,7 +717,15 @@ class Controller(QObject):
             self.hotkeys = None
 
     def _on_hotkey_problem(self, text: str) -> None:
-        self.launcher.show_notice(text.replace("\n\n- ", " ").replace("\n- ", "; "))
+        text = text.replace("\n\n- ", " ").replace("\n- ", "; ")
+        if self.launcher.isVisible():
+            self.launcher.show_notice(text)
+        else:
+            self.report(text)
+
+    def _on_overlay_shown(self, visible: bool) -> None:
+        if self.hotkeys:
+            self.hotkeys.set_window(visible)
 
     def _on_recording(self, active: bool) -> None:
         # Пока записывается новое сочетание, старые не должны срабатывать.
@@ -794,7 +816,7 @@ class Controller(QObject):
         ui = self.config["ui"]
         problem = "" if ui["prompter_follow"] else self._sound_problem()
         if problem:
-            self.overlay.notice(t("Голос: {0}. Откройте «Настройка» → «Звук».", problem), 4000)
+            self.overlay.notice(t("Голос: {0}. Откройте «Настройка» → «Звук и голос».", problem), 4000)
             return
         ui["prompter_follow"] = not ui["prompter_follow"]
         self.launcher.customize.sync()
@@ -849,7 +871,9 @@ class Controller(QObject):
         turn, total = self.turns[self.position], len(self.turns)
         parts = [f"{self.position + 1}/{total}"] if total > 1 else []
         if turn.wait:
-            parts.append(t("{0} с", decimal(turn.wait)))
+            parts.insert(0, t("ответ через {0} с", decimal(turn.wait)))
+        if turn.mixed:
+            parts.append(t("из файлов: {0}", plural(turn.mixed, "фрагмент", "фрагмента", "фрагментов")))
         return "  ·  ".join(parts)
 
     def browse(self, step: int) -> None:
@@ -1436,7 +1460,7 @@ class Controller(QObject):
     def start_voice(self) -> None:
         problem = self._sound_problem()
         if problem:
-            self.overlay.show_error(t("Голос: {0}. Откройте «Настройка» → «Звук».", problem))
+            self.overlay.show_error(t("Голос: {0}. Откройте «Настройка» → «Звук и голос».", problem))
             return
         self.voice_on = True
         self._called = 0.0

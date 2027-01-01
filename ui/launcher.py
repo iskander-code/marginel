@@ -119,7 +119,7 @@ class Launcher(QWidget):
         self.history.message.connect(self.show_notice)
         self.home.setup_requested.connect(lambda section: self.open("settings", section))
         self.setMinimumSize(760, 560)
-        self.resize(880, 680)
+        self.resize(880, 780)
         area = QGuiApplication.primaryScreen().availableGeometry()
         self.resize(self.size().boundedTo(area.size()))
         self.move(area.center() - self.rect().center())

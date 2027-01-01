@@ -21,6 +21,7 @@ from core.web_search import without_numbers
 from ui import theme
 from ui.chat import tool
 from ui.markdown import MarkdownRenderer
+from ui.widgets import pretty
 
 SIDE = 80          # ширина места под кнопки и имя модели
 MARGINS = 2 * (SIDE + 19)  # всё, что по бокам от текста, вместе с рамкой окна
@@ -500,6 +501,7 @@ class Prompter(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.renderer = MarkdownRenderer()
         self._default = 0
+        self.keys: dict[str, str] = {}
         self._turn = None
         self._label = ""
         self._voice = False
@@ -551,6 +553,15 @@ class Prompter(QWidget):
             policy.setRetainSizeWhenHidden(True)  # кнопки прячутся, а текст не сдвигается
             part.setSizePolicy(policy)
         self.set_default_speed(speed)
+
+    def set_keys(self, keys: dict[str, str]) -> None:
+        self.keys = keys
+        self._paint_pause()
+
+    def _tip(self, button, text: str, action: str) -> None:
+        key = self.keys.get(action)
+        button.setToolTip(f"{text} ({pretty(key)})" if key else text)
+        button.setAccessibleName(text)
 
     def set_default_speed(self, speed: int) -> None:
         """Скорость из настроек. Колесо меняет её только до следующей правки там."""
@@ -624,9 +635,11 @@ class Prompter(QWidget):
         self.mode.setIcon(theme.icon("scroll" if phrases_on else "phrases", self._idle))
         on = self._following
         self.follow.setIcon(theme.icon("follow", theme.COLOR["listening"] if on else self._idle))
-        self.follow.setToolTip(t("Не следить за голосом") if on else t("Прокручивать за голосом"))
+        self._tip(self.follow, t("Не следить за голосом") if on else t("Прокручивать за голосом"), "prompter_follow")
         self.mode.setToolTip(t("Показывать прокруткой") if phrases_on else t("Показывать фразами"))
-        self.pause.setToolTip(t("Продолжить (пробел)") if paused else t("Пауза (пробел)"))
+        self._tip(self.pause, t("Продолжить") if paused else t("Пауза"), "prompter_pause")
+        self._tip(self.back, t("Выйти из суфлёра"), "prompter")
+        self._tip(self.mic, t("Выключить управление голосом"), "voice")
 
     def show_turn(self, turn) -> None:
         """Показывает ответ. Пока это тот же вопрос, место чтения сохраняется."""

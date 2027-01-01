@@ -23,6 +23,7 @@ COLOR = {
     "listening": "#86bd9b",
     "warning": "#d6b684",
     "danger": "#e6a39d",
+    "tip": "#20253a",          # плашка с подсказкой, что сделать дальше
     "masked-text": "#8c8e94",
 }
 SANS = ["Segoe UI Variable Text", "Segoe UI"]
@@ -127,6 +128,9 @@ def launcher_qss() -> str:
     #h2 {{ font-size: 15px; font-weight: 600; }}
     #muted {{ color: {c["text-muted"]}; }}
     #failed {{ color: {c["danger"]}; }}
+    #hint {{ color: {c["text-muted"]}; font-size: 12px; }}
+    #count {{ color: {c["accent"]}; font-size: 12px; }}
+    #tip {{ background: {c["tip"]}; border: 1px solid {c["accent"]}; border-radius: 12px; }}
     QToolButton {{ border: none; border-radius: 6px; padding: 4px; background: transparent; }}
     QToolButton:hover {{ background: {c["surface-hover"]}; }}
     QToolButton:focus {{ border: 1px solid {c["accent"]}; }}
@@ -134,11 +138,12 @@ def launcher_qss() -> str:
     #card {{ background: {c["surface"]}; border: 1px solid {c["border"]};
              border-radius: 12px; }}
     #notice {{ background: {c["surface"]}; border: 1px solid {c["warning"]};
-               border-radius: 10px; padding: 9px 12px; }}
+               border-radius: 12px; padding: 9px 12px; }}
     #key {{ background: {c["bg"]}; border: 1px solid {c["border-strong"]};
             border-radius: 6px; padding: 3px 8px; font-size: 12px; }}
     #preview {{ background: {c["bg"]}; border: 1px solid {c["border"]}; border-radius: 10px;
                 color: {c["text-muted"]}; }}
+    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ min-height: 20px; }}
     QLineEdit, QComboBox, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{
         background: {c["bg"]}; border: 1px solid {c["border-strong"]}; border-radius: 8px;
         padding: 6px 10px; selection-background-color: {c["selection"]}; }}
@@ -204,6 +209,7 @@ def menu_qss() -> str:
              padding: 4px; }}
     QMenu::item {{ padding: 5px 22px; border-radius: 4px; }}
     QMenu::item:selected {{ background: {c["surface"]}; }}
+    QMenu::item:disabled {{ color: {c["text-muted"]}; }}
     QMenu::separator {{ height: 1px; background: {c["border"]}; margin: 4px 6px; }}
     """
 
@@ -293,6 +299,32 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
     elif name == "scholar":  # академическая шапочка
         p.drawPolygon(QPolygonF([QPointF(8, 3), QPointF(14.6, 6.2), QPointF(8, 9.4), QPointF(1.4, 6.2)]))
         lines((4.2, 7.8), (4.2, 11.2), (8, 12.9), (11.8, 11.2), (11.8, 7.8))
+    elif name == "sound":  # динамик и волны
+        lines((2.5, 6.3), (4.8, 6.3), (8, 3.6), (8, 12.4), (4.8, 9.7), (2.5, 9.7), (2.5, 6.3))
+        p.drawArc(QRectF(7.2, 5.6, 4.6, 4.8), -60 * 16, 120 * 16)
+        p.drawArc(QRectF(6.4, 3.2, 8, 9.6), -55 * 16, 110 * 16)
+    elif name == "chip":  # модель
+        p.drawRoundedRect(QRectF(4.5, 4.5, 7, 7), 1.5, 1.5)
+        for at in (6.5, 9.5):
+            lines((at, 2.3), (at, 4.5))
+            lines((at, 11.5), (at, 13.7))
+            lines((2.3, at), (4.5, at))
+            lines((11.5, at), (13.7, at))
+    elif name == "search":
+        circle(7, 7, 4)
+        lines((10, 10), (13.3, 13.3))
+    elif name == "window":
+        p.drawRoundedRect(QRectF(2.5, 3.2, 11, 9.6), 1.5, 1.5)
+        lines((2.5, 6.2), (13.5, 6.2))
+    elif name == "system":  # щит: обновления и история
+        lines((8, 2.5), (12.8, 4.3), (12.8, 8.2), (8, 13.5), (3.2, 8.2), (3.2, 4.3), (8, 2.5))
+        lines((6, 7.6), (7.5, 9.2), (10.2, 6))
+    elif name == "right":
+        lines((6.5, 5), (9.5, 8), (6.5, 11))
+    elif name == "upload":
+        lines((8, 10), (8, 3.2))
+        lines((5.2, 6), (8, 3.2), (10.8, 6))
+        lines((3, 10), (3, 13), (13, 13), (13, 10))
     elif name == "follow":  # строки текста и голос
         lines((2.5, 4), (8, 4))
         lines((2.5, 8), (6.5, 8))

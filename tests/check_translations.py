@@ -9,11 +9,11 @@ sys.path.insert(0, str(ROOT))
 
 from core.config import BREVITY, LANGUAGES, PROFILE_NAMES, THINKING
 from core.translations import ENGLISH, KAZAKH
-from ui.pages.customize import HOTKEY_TITLES
+from ui.pages.customize import HOTKEY_TITLES, TABS
 
 DYNAMIC = [
     *(title for title, _ in BREVITY.values()), *(title for title, _ in THINKING.values()),
-    *HOTKEY_TITLES.values(), LANGUAGES[""], *PROFILE_NAMES, "Услышано", "Экран", "Буфер", "Вопрос",
+    *HOTKEY_TITLES.values(), *(title for _, title, _ in TABS), LANGUAGES[""], *PROFILE_NAMES, "Услышано", "Экран", "Буфер", "Вопрос",
     "Собеседник", "Я",
 ]
 

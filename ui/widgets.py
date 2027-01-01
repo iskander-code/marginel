@@ -92,7 +92,7 @@ class Button(HoverButton):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def _font(self) -> QFont:
-        return self.ui_font(14 if self.kind == "primary" else 13, self.kind == "primary")
+        return self.ui_font((16 if self.height() > 50 else 14) if self.kind == "primary" else 13, self.kind == "primary")
 
     def sizeHint(self) -> QSize:
         width = QFontMetrics(self._font()).horizontalAdvance(self.text())
@@ -117,7 +117,8 @@ class Button(HoverButton):
             line = C["text"]
         p.setBrush(QColor(fill))
         p.setPen(QPen(QColor(line), 1) if line else Qt.PenStyle.NoPen)
-        p.drawRoundedRect(self.box(), 10, 10)
+        radius = 12 if self.kind == "primary" else 8
+        p.drawRoundedRect(self.box(), radius, radius)
         p.setPen(QColor(text))
         p.setFont(self._font())
         p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
@@ -202,6 +203,182 @@ class Segment(HoverButton):
         p.setPen(QColor(C["accent"] if on else C["text"]))
         p.setFont(self.ui_font(13))
         p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
+
+
+class Tile(HoverButton):
+    """Переключатель со значком: название и под ним, что сейчас. Вся плитка нажимается."""
+
+    def __init__(self, icon: str, text: str):
+        super().__init__(text)
+        self._icon, self._note = icon, ""
+        self.setCheckable(True)
+        self.setFixedHeight(58)
+        self.setMinimumWidth(120)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_note(self, text: str) -> None:
+        self._note = text
+        self.setAccessibleDescription(text)
+        self.update()
+
+    def note(self) -> str:
+        return self._note
+
+    def sizeHint(self) -> QSize:
+        return QSize(150, 58)
+
+    def paintEvent(self, _event):
+        p = self.painter()
+        on = self.isChecked()
+        p.setBrush(QColor(C["accent-soft"]) if on else theme.mix(C["surface"], C["surface-hover"], self.hover))
+        strong = self.keyboard_focus()
+        p.setPen(QPen(QColor(C["accent"] if on or strong else C["border-strong"]), 2 if strong else 1))
+        p.drawRoundedRect(self.box(), 12, 12)
+        tint = C["accent"] if on else C["text-muted"]
+        p.save()
+        p.translate(12, self.height() / 2 - 10)
+        p.scale(1.25, 1.25)
+        theme.draw_icon(p, self._icon, tint)
+        p.restore()
+        width = self.width() - 46
+        for text, size, color, y in (
+            (self.text(), 13, C["text"], 11), (self._note, 12, tint, 29),
+        ):
+            p.setPen(QColor(color if self.isEnabled() else C["text-muted"]))
+            p.setFont(self.ui_font(size, size == 13))
+            text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, width)
+            p.drawText(QRect(40, y, width, 18), Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class TabButton(HoverButton):
+    """Вкладка настройки: значок и название в строку."""
+
+    def __init__(self, icon: str, text: str):
+        super().__init__(text)
+        self._icon = icon
+        self.setCheckable(True)
+        self.setFixedHeight(36)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(QFontMetrics(self.ui_font(13, True)).horizontalAdvance(self.text()) + 48, 36)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, _event):
+        p = self.painter()
+        on = self.isChecked()
+        p.setBrush(QColor(C["accent-soft"]) if on else theme.mix(C["surface"], C["surface-hover"], self.hover))
+        p.setPen(QPen(QColor(C["accent"] if on or self.keyboard_focus() else C["border"]), 1))
+        p.drawRoundedRect(self.box(), 8, 8)
+        tint = QColor(C["accent"]) if on else theme.mix(C["text-muted"], C["text"], self.hover)
+        p.save()
+        p.translate(12, 10)
+        theme.draw_icon(p, self._icon, tint)
+        p.restore()
+        p.setPen(tint if on else QColor(C["text"]))
+        p.setFont(self.ui_font(13, on))
+        p.drawText(self.rect().adjusted(36, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, self.text())
+
+
+class DropZone(HoverButton):
+    """Сюда перетаскивают файлы; щелчок открывает выбор."""
+
+    dropped = pyqtSignal(list)
+
+    def __init__(self, text: str, note: str):
+        super().__init__(text)
+        self._note, self._over = note, False
+        self.setAcceptDrops(True)
+        self.setAccessibleDescription(note)
+        self.setFixedHeight(72)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def dragEnterEvent(self, event):
+        if any(url.isLocalFile() for url in event.mimeData().urls()):
+            self._over = True
+            self.update()
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, _event):
+        self._over = False
+        self.update()
+
+    def dropEvent(self, event):
+        self._over = False
+        self.update()
+        event.acceptProposedAction()
+        self.dropped.emit([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+
+    def paintEvent(self, _event):
+        p = self.painter()
+        p.setBrush(QColor(C["accent-soft"]) if self._over else theme.mix(C["bg"], C["surface-hover"], self.hover))
+        pen = QPen(QColor(C["accent"] if self._over or self.keyboard_focus() else C["border-input"]), 1)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.drawRoundedRect(self.box(), 8, 8)
+        p.save()
+        p.translate(18, self.height() / 2 - 12)
+        p.scale(1.5, 1.5)
+        theme.draw_icon(p, "upload", C["accent"])
+        p.restore()
+        width = self.width() - 74
+        for text, size, color, y in ((self.text(), 13, C["text"], 17), (self._note, 12, C["text-muted"], 37)):
+            p.setPen(QColor(color))
+            p.setFont(self.ui_font(size))
+            text = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, width)
+            p.drawText(QRect(60, y, width, 18), Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class Fold(QWidget):
+    """Сворачиваемые строки карточки под кнопкой «Дополнительно»."""
+
+    def __init__(self):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        self.head = FoldButton(t("Дополнительно"))
+        self.head.toggled.connect(self._open)
+        column.addWidget(self.head)
+        self.content = QWidget()
+        self.form = new_form()
+        self.form.setContentsMargins(0, 0, 0, 0)
+        self.content.setLayout(self.form)
+        self.content.hide()
+        column.addWidget(self.content)
+
+    def _open(self, on: bool) -> None:
+        self.content.setVisible(on)
+
+    def open(self) -> None:
+        self.head.setChecked(True)
+
+
+class FoldButton(HoverButton):
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setCheckable(True)
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(QFontMetrics(self.ui_font(13)).horizontalAdvance(self.text()) + 32, 28)
+
+    def paintEvent(self, _event):
+        p = self.painter()
+        tint = theme.mix(C["text-muted"], C["text"], self.hover)
+        if self.keyboard_focus():
+            p.setPen(QPen(QColor(C["accent"]), 1))
+            p.drawRoundedRect(self.box(), 8, 8)
+        p.save()
+        p.translate(0, 6)
+        theme.draw_icon(p, "down" if self.isChecked() else "right", tint)
+        p.restore()
+        p.setPen(tint)
+        p.setFont(self.ui_font(13))
+        p.drawText(self.rect().adjusted(22, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, self.text())
 
 
 class FileRow(QWidget):
@@ -335,6 +512,15 @@ class CheckBox(QCheckBox):
                                   QPointF(x + 3.8, y - 2.9)]))
 
 
+def new_form() -> QFormLayout:
+    form = QFormLayout()
+    form.setHorizontalSpacing(20)
+    form.setVerticalSpacing(10)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+    return form
+
+
 class Card(QFrame):
     """Скруглённая карточка с заголовком и строками «подпись — поле»."""
 
@@ -348,21 +534,55 @@ class Card(QFrame):
         if note:
             self.column.addWidget(label(note, "muted", True))
         self.form: QFormLayout | None = None
+        self.fold: Fold | None = None
+        self._places: dict = {}  # поле → форма и то, что в ней лежит вместо него
 
-    def row(self, text: str, field) -> None:
-        if self.form is None:
-            self.form = QFormLayout()
-            self.form.setHorizontalSpacing(20)
-            self.form.setVerticalSpacing(10)
-            self.form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-            self.form.setFieldGrowthPolicy(
-                QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
-            )
-            self.column.addLayout(self.form)
-        caption = label(text, "muted")
+    def advanced(self) -> None:
+        """Следующие строки попадут под «Дополнительно»."""
+        self.fold = Fold()
+        self.column.addWidget(self.fold)
+
+    def row(self, text: str, field, hint: str = "") -> None:
+        """hint — пояснение серым прямо под полем."""
+        if self.fold:
+            form = self.fold.form
+        elif self.form is None:
+            form = self.form = new_form()
+            self.column.addLayout(form)
+        else:
+            form = self.form
+        caption = label(text, "muted", True)
         caption.setFixedWidth(140)
-        caption.setMinimumHeight(30)
-        self.form.addRow(caption, field)
+        caption.setMinimumHeight(34 if text else 22)
+        caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        placed = field
+        if hint:
+            placed = QWidget()
+            placed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            box = QVBoxLayout(placed)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(3)
+            if isinstance(field, QWidget):
+                box.addWidget(field)
+            else:
+                box.addLayout(field)
+            under = label(hint, "hint", True)
+            under.setContentsMargins(24 if isinstance(field, QCheckBox) else 0, 0, 0, 0)
+            box.addWidget(under)
+            if text:
+                caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+                caption.setContentsMargins(0, 8, 0, 0)
+        self._places[field] = form, placed
+        form.addRow(caption, placed)
+
+    def show_row(self, field, visible: bool) -> None:
+        form, placed = self._places[field]
+        form.setRowVisible(placed, visible)
+
+    def row_visible(self, field) -> bool:
+        """Показана ли строка. Свёрнутое «Дополнительно» не в счёт: там до неё один щелчок."""
+        form, placed = self._places[field]
+        return form.isRowVisible(placed)
 
 
 class Page(QScrollArea):
@@ -411,7 +631,7 @@ class HotkeyField(HoverButton):
     def __init__(self, combo: str):
         super().__init__()
         self.combo = combo
-        self.setFixedHeight(32)
+        self.setFixedHeight(34)
         self.setMinimumWidth(190)
         self.clicked.connect(self._begin)
 

@@ -38,8 +38,9 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit
 
 from core import winapi
-from core.hotkeys import WM_HOTKEY, user32
+from core.hotkeys import WM_HOTKEY, parse_hotkey, user32
 from core.llm_client import LLMClient
+from ui.pages.customize import TABS
 
 app = QApplication([])
 app.setStyle("Fusion")
@@ -104,6 +105,11 @@ class AppTest(unittest.TestCase):
 
     def question(self):
         return self.o.chat.turns[self.o._current].question.text()
+
+    def menu_item(self, title):
+        menu = self.o.build_menu()
+        self.addCleanup(menu.deleteLater)
+        return next((a for a in menu.actions() if a.text().split("\t")[0] == title), None)
 
     def text(self):
         return "".join(view.view.toPlainText() for view in self.o.chat.turns)
@@ -209,19 +215,20 @@ class AppTest(unittest.TestCase):
 
     def test_model_is_picked_for_the_task(self):
         self.routing()
-        self.assertTrue(self.o.star.isVisible())
-        self.assertEqual(self.o.model.full_text(), "model")  # до вопроса видно, кто ответит
+        smart = self.menu_item("Отвечать умной моделью")
+        self.assertEqual(self.o.model.full_text(), "Готов  ·  model")  # до вопроса видно, кто ответит
         self.ask("текст")
         self.shot()
-        self.assertTrue(self.o.model.full_text().startswith("eyes"))
+        self.assertTrue("·  eyes" in self.o.model.full_text())
         self.ask("а вторая строка?")  # уточнение к снимку
         self.c.phrases.append(("system", "Почему?"))
         self.c.ask_heard()
         self.ready()
-        self.o.star.click()
+        smart.trigger()
+        self.assertTrue(self.o.star.isVisible())
         self.assertEqual(self.o.model.full_text(), "Дальше отвечает eyes")
         pump(1.7)
-        self.assertTrue(self.o.model.full_text().startswith("model"))  # ответила пока она
+        self.assertTrue("·  model" in self.o.model.full_text())  # ответила пока она
         self.ask("сложный вопрос")
         self.o.star.click()
         self.assertEqual([b["model"] for b in fake.chats()],
@@ -241,8 +248,8 @@ class AppTest(unittest.TestCase):
             self.c.config["first_answer_timeout"] = 1
             self.c.config["fallbacks"] = [{"provider": "Groq", "model": "spare"}]
             self.ask("?")
-            pump(4.2, lambda: "резерв · spare" in self.o.model.full_text())  # сообщение о сбое гаснет
-            self.assertIn("резерв · spare", self.o.model.full_text())
+            pump(4.2, lambda: "резервная spare" in self.o.model.full_text())  # сообщение о сбое гаснет
+            self.assertIn("резервная spare", self.o.model.full_text())
             self.assertIn("резерв", self.o.chat.turns[-1]._info.text())
         self.c.config["first_answer_timeout"] = 25
 
@@ -465,10 +472,10 @@ class AppTest(unittest.TestCase):
 
     def test_web_settings(self):
         page = self.c.launcher.customize
-        form = page.sections["web"].form
-        self.assertFalse(form.isRowVisible(page.web_key_row))
+        card = page.sections["web"]
+        self.assertFalse(card.row_visible(page.web_key_row))
         page.web_provider.setCurrentIndex(1)
-        self.assertTrue(form.isRowVisible(page.web_key_row))
+        self.assertTrue(card.row_visible(page.web_key_row))
         page.web_key.setText(" k ")
         page.web_results.setValue(5)
         page.web_on.setChecked(True)
@@ -767,7 +774,7 @@ class AppTest(unittest.TestCase):
         page.flush()
         self.assertEqual(self.c.config.routes("smart")[0]["model"], "eyes")
         self.assertEqual(self.o.prompter.script.speed, 200)
-        self.assertTrue(self.o.star.isVisible())
+        self.assertIsNotNone(self.menu_item("Отвечать умной моделью"))
         page.prompter_speed.setValue(speed)
         provider.setCurrentIndex(0)
         page.routing.setChecked(False)
@@ -965,11 +972,11 @@ class AppTest(unittest.TestCase):
     def test_spare_key_is_entered_in_place(self):
         page, providers = self.c.launcher.customize, self.c.config["providers"]
         (provider, model), key = page.spares[0], page.spare_keys[0]
-        row, form = key.property("row"), page.sections["spares"].form
+        row, card = key.property("row"), page.sections["spares"]
         saved = {name: dict(item) for name, item in providers.items()}
         for name, needed in (("OpenRouter", True), ("Ollama", False), ("Custom", False)):
             provider.setCurrentIndex(provider.findData(name))
-            self.assertEqual(form.isRowVisible(row), needed, name)
+            self.assertEqual(card.row_visible(row), needed, name)
         provider.setCurrentIndex(provider.findData("OpenRouter"))
         key.setText("test-key")
         key.textEdited.emit("test-key")
@@ -980,7 +987,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual([r["model"] for r in self.c.config.routes()], ["a-model", "spare"])
         provider.setCurrentIndex(0)
         page.flush()
-        self.assertFalse(form.isRowVisible(row))
+        self.assertFalse(card.row_visible(row))
         providers.update(saved)
 
     def test_missing_key_is_explained(self):
@@ -1235,6 +1242,116 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.c.config["ui"]["opacity"], 20)
         self.o.glass.click()
         self.c.set_opacity(90)
+
+    def test_home_tiles_change_the_start(self):
+        home, page, c = self.c.launcher.home, self.c.launcher.customize, self.c
+        c.end_session()
+        for name, box in (("sound", page.listen_on_start), ("web", page.web_on),
+                          ("scholar", page.scholar_on), ("prompter", page.prompter_start)):
+            home.starters[name].click()
+            self.assertTrue(box.isChecked(), name)
+        page.flush()
+        page.listen_on_start.setChecked(False)  # и обратно: из настройки на главную
+        page.flush()
+        self.assertFalse(home.starters["sound"].isChecked())
+        c.start_session()
+        self.assertTrue(self.o.web and self.o.scholar and self.o.prompting)
+        self.assertFalse(home.starters["web"].isEnabled())
+        c.end_session()
+        for name in ("web", "scholar", "prompter"):
+            home.starters[name].click()
+        page.flush()
+        c.start_session()
+        self.assertFalse(self.o.web or self.o.scholar or self.o.prompting)
+
+    def test_missing_key_leads_to_settings(self):
+        c, home = self.c, self.c.launcher.home
+        saved = dict(c.config.llm)
+        for change, word in (({"api_key": ""}, "API-ключ"), ({"model": ""}, "модель"),
+                             ({"base_url": ""}, "адрес")):
+            c.config.llm.update(saved | {"base_url": "https://example.invalid"} | change)
+            c._checked = ("не проверять",)
+            c.refresh_status()
+            self.assertIn(word, home.tip_text.text())
+            self.assertFalse(home.tip.isHidden())
+        c.config.llm.update(saved)
+        home.tip_button.click()
+        page = c.launcher.customize
+        self.assertIs(c.launcher.stack.currentWidget(), page)
+        self.assertEqual(page.tabs.checkedId(), 0)
+        c.launcher.open("home")
+        c.refresh_status()
+        self.assertTrue(home.tip.isHidden())
+        c.launcher.hide()
+
+    def test_every_setting_is_on_some_tab(self):
+        page = self.c.launcher.customize
+        seen = set()
+        for number, (_, _, names) in enumerate(TABS):
+            page.open_tab(number)
+            shown = {name for name, card in page.sections.items() if not card.isHidden()}
+            self.assertEqual(shown, set(names) & set(page.sections))
+            seen |= shown
+        self.assertEqual(seen, set(page.sections))
+        page.open_tab(0)
+        self.assertEqual(set(page.hotkeys), set(self.c.config["hotkeys"]))
+
+    def test_dropped_files(self):
+        home = self.c.launcher.home
+        good, bad = DIR / "план.txt", DIR / "фото.png"
+        good.write_text("Срок сдачи в мае", encoding="utf-8")
+        bad.write_bytes(b"x")
+        before = list(self.c.config["files"])
+        home.drop.dropped.emit([good.as_posix(), bad.as_posix(), str(good)])
+        self.assertEqual(len(self.c.config["files"]), len(before) + 1)
+        self.assertIn("фото.png", home.refused.text())
+        self.assertIn(str(len(before) + 1), home.count.text())
+        home.drop.dropped.emit([str(good)])  # уже прикреплён
+        self.assertEqual(len(self.c.config["files"]), len(before) + 1)
+        self.c.set_files(before)
+        pump(0.3)
+
+    def test_menu_and_tips_show_current_keys(self):
+        from ui.widgets import pretty
+        keys = self.c.config["hotkeys"]
+        for button, action in ((self.o.camera, "screenshot"), (self.o.strip, "prompter"),
+                               (self.o.globe, "web"), (self.o.dot, "listen"), (self.o.cross, "toggle")):
+            self.assertIn(f"({pretty(keys[action])})", button.toolTip())
+        before = self.c.config["brevity"]
+        self.menu_item("Подробно").trigger()
+        self.assertEqual(self.c.config["brevity"], "long")
+        self.assertTrue(self.menu_item("Подробно").isChecked())
+        self.c.select_brevity(before)
+        self.menu_item("Клики сквозь окно").trigger()
+        self.assertTrue(self.o.click_through and self.o.pointer.isVisible())
+        self.menu_item("Клики сквозь окно").trigger()
+        self.assertFalse(self.o.click_through or self.o.pointer.isVisible())
+        self.ask("?")
+        self.menu_item("Новый разговор").trigger()
+        self.assertEqual(self.c.turns, [])
+        menu = self.o.build_menu()
+        menu.popup(QPoint(40, 40))
+        pump(0.1)
+        self.assertTrue(winapi.is_capture_hidden(int(menu.winId())))
+        menu.close()
+
+    def test_window_keys_are_given_back(self):
+        """Ctrl+стрелки и подобные заняты, только пока окно сессии на экране."""
+        def free(action):
+            mods, vk = parse_hotkey(self.c.config["hotkeys"][action])
+            got = user32.RegisterHotKey(None, 999, mods, vk)
+            if got:
+                user32.UnregisterHotKey(None, 999)
+            return bool(got)
+
+        pump(0.1)
+        self.assertEqual((free("move_left"), free("toggle")), (False, False))
+        self.o.hide()
+        pump(0.15)
+        self.assertEqual((free("move_left"), free("toggle")), (True, False))
+        self.o.show()
+        pump(0.15)
+        self.assertFalse(free("move_left"))
 
     def test_links_do_not_erase_answer(self):
         self.ask("?")

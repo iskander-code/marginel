@@ -114,6 +114,12 @@ class ConfigTest(Files):
         self.assertEqual(config.llm["api_key"], "k")
         self.assertEqual(config["system_prompt"], "")
         self.assertEqual(config["hotkeys"]["toggle"], "Ctrl+\\")
+        config = self.load({"version": 4, "hotkeys": {
+            "screenshot": "Ctrl+Shift+S", "wipe": "Ctrl+Alt+Q", "move_left": "Ctrl+Alt+Shift+Left",
+            "click_through": "Ctrl+Shift+C", "listen": "Ctrl+M"}})
+        keys = config["hotkeys"]  # прежние стандартные меняются, свои и занятые остаются
+        self.assertEqual([keys[k] for k in ("screenshot", "wipe", "move_left", "click_through", "listen")],
+                         ["Ctrl+Enter", "Ctrl+Alt+Q", "Ctrl+Left", "Ctrl+Shift+C", "Ctrl+M"])
         config = self.load({"version": 3, "system_prompt": "Моё", "mode": 0,
                             "modes": [{"name": "Свой промпт", "prompt": "Стихами"}]})
         self.assertEqual(config["system_prompt"], "Моё\n\nСтихами")

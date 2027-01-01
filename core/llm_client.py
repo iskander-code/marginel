@@ -92,7 +92,7 @@ def _http_error(response: httpx.Response) -> ApiError:
         hint = t(" Повторите через {0:.0f} с.", wait) if wait else t(" Подождите и повторите.")
         text = t("Слишком много запросов или исчерпана квота (429).") + hint
     elif code in (401, 403) or (code == 400 and "api key" in detail.lower()):
-        text = t("Ключ не принят ({0}). Проверьте API Key в настройках.", code)
+        text = t("Ключ не принят ({0}). Проверьте API-ключ в настройках.", code)
         code = 401  # Gemini сообщает о неверном ключе кодом 400
     elif code == 402:
         text = t("Недостаточно средств на счёте провайдера (402).")
@@ -347,7 +347,7 @@ class LLMClient(QObject):
     def _stream_once(settings, messages, timeout, cancel, effort):
         model = settings["model"].strip()
         if not model:
-            raise ApiError(t("Не выбрана модель. Откройте настройки и укажите Model ID."))
+            raise ApiError(t("Не выбрана модель. Откройте настройки и выберите её."))
         base_url = settings["base_url"]
         body = {"model": model, "messages": messages, "stream": True}
         if effort:
