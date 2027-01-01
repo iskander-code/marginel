@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from core import scholar_search as scholar
 from core.i18n import t
 from core.web_search import used
 from ui import theme
@@ -151,6 +152,10 @@ class TurnView(QWidget):
         self.sources.linkActivated.connect(lambda link: open_link(QUrl(link)))
         self.sources.linkHovered.connect(self.sources.setToolTip)
         root.addWidget(self.sources)
+        self._papers = QVBoxLayout()
+        self._papers.setSpacing(6)
+        root.addLayout(self._papers)
+        self.papers: list[QLabel] = []  # карточки статей
         self._foot = QWidget()
         foot = QHBoxLayout(self._foot)
         foot.setContentsMargins(0, 0, 0, 0)
@@ -198,15 +203,67 @@ class TurnView(QWidget):
             parts.append(escape(turn.problem))
         self.sources.setText(" &nbsp;·&nbsp; ".join(parts))
         self.sources.setVisible(bool(parts))
+        self._show_papers(color)
         self._tag.setText(t(turn.kind))
         self._tag.setVisible(turn.kind != "Вопрос")
         self._copy.setVisible(bool(turn.answer))
         self._retry.setVisible(self._last)
         self._info.setText(turn.info())
+        self._info.setToolTip("\n".join(turn.fragments))
         self._foot.setVisible(not self.busy)
         width, self._width = self._width, 0  # содержимое новое, прежняя мерка не годится
         if width:
             self.set_width(width)
+
+    def _show_papers(self, color: str) -> None:
+        """Карточки статей под готовым ответом."""
+        turn = self.turn
+        papers = [] if self.busy or not turn.answer else scholar.used(turn.answer, turn.papers)
+        while len(self.papers) > len(papers):
+            self.papers.pop().deleteLater()
+        while len(self.papers) < len(papers):
+            card = QLabel(objectName="paper", wordWrap=True)
+            card.setTextFormat(Qt.TextFormat.RichText)
+            card.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+            card.linkActivated.connect(self._on_paper_link)
+            self._papers.addWidget(card)
+            self.papers.append(card)
+        for card, paper in zip(self.papers, papers):
+            number = turn.papers.index(paper)
+
+            def link(address: str, text: str) -> str:
+                return (
+                    f'<a href="{escape(address)}" style="color: {color}; text-decoration: none;">'
+                    f"{escape(text).replace(' ', '&nbsp;')}</a>"
+                )
+
+            about = [escape(paper.label)]
+            if paper.venue:
+                about.append(escape(short_site(paper.venue)))
+            about.append(t("цитирований: {0}", paper.citations).replace(" ", "&nbsp;"))
+            actions = [link(paper.pdf, "PDF")] if paper.pdf else []
+            if paper.doi:
+                actions.append(link(f"https://doi.org/{paper.doi}", "DOI"))
+            actions.append(link(paper.google, t("В Google Scholar")))
+            actions.append("&nbsp;".join((
+                t("Скопировать цитату") + ":", link(f"apa:{number}", "APA"), "/",
+                link(f"bibtex:{number}", "BibTeX"),
+            )))
+            title = escape(paper.title)
+            card.setText(
+                f'<a href="{escape(paper.link)}" style="color: {color}; text-decoration: none;">'
+                f"<b>{title}</b></a><br>{' · '.join(about)}<br>{' &nbsp;·&nbsp; '.join(actions)}"
+            )
+            card.show()
+
+    def _on_paper_link(self, link: str) -> None:
+        kind, _, number = link.partition(":")
+        if kind in ("apa", "bibtex") and number.isdigit():
+            paper = self.turn.papers[int(number)]
+            text = scholar.apa(paper) if kind == "apa" else scholar.bibtex(paper)
+            self.copy_requested.emit(text, t("Цитата скопирована"))
+        else:
+            open_link(QUrl(link))
 
     def set_last(self, last: bool) -> None:
         self._last = last
@@ -222,6 +279,9 @@ class TurnView(QWidget):
         self.view.fit(width)
         self.sources.ensurePolished()
         self.sources.setFixedSize(width, self.sources.heightForWidth(width))
+        for card in self.papers:
+            card.ensurePolished()
+            card.setFixedSize(width, card.heightForWidth(width))
         most = int(width * 0.85)
         frame = 28  # поля пузыря из таблицы стилей
         self.question.ensurePolished()

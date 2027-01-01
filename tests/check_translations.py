@@ -7,13 +7,13 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.config import BREVITY, LANGUAGES, THINKING
+from core.config import BREVITY, LANGUAGES, PROFILE_NAMES, THINKING
 from core.translations import ENGLISH, KAZAKH
 from ui.pages.customize import HOTKEY_TITLES
 
 DYNAMIC = [
     *(title for title, _ in BREVITY.values()), *(title for title, _ in THINKING.values()),
-    *HOTKEY_TITLES.values(), LANGUAGES[""], "Услышано", "Экран", "Буфер", "Вопрос",
+    *HOTKEY_TITLES.values(), LANGUAGES[""], *PROFILE_NAMES, "Услышано", "Экран", "Буфер", "Вопрос",
     "Собеседник", "Я",
 ]
 

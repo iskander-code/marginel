@@ -5,13 +5,11 @@ import ipaddress
 import logging
 import re
 import socket
-import threading
 import time
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from PyQt6.QtCore import QThread, pyqtSignal
 
 from core.i18n import t
 
@@ -266,52 +264,3 @@ def used(answer: str, sources: list[Source]) -> list[tuple[int, Source]]:
 def without_numbers(answer: str) -> str:
     """Для суфлёра: «[1]» вслух не читают."""
     return _CITED.sub("", answer)
-
-
-class WebLookup(QThread):
-    """Ищет и читает страницы одновременно. Не дольше DEADLINE, даже если сайт завис."""
-
-    done = pyqtSignal(list, list, str)  # источники, непрочитанные ссылки, что сказать человеку
-
-    def __init__(self, query: str, links: list[str], settings: dict, parent=None):
-        super().__init__(parent)
-        self._query, self._links, self._settings = query, links, dict(settings)
-        self._cancel = threading.Event()
-
-    def cancel(self) -> None:
-        self._cancel.set()
-
-    def run(self) -> None:
-        results: dict[int, list[Source] | str] = {}
-
-        def work(number: int, job) -> None:
-            try:
-                results[number] = job()
-            except WebError as exc:
-                results[number] = str(exc)
-            except Exception as exc:
-                log.warning("Поиск в сети: %s", type(exc).__name__)
-                results[number] = t("внутренняя ошибка")
-
-        jobs = [lambda link=link: [read_page(link)] for link in self._links]
-        if self._query:
-            s = self._settings
-            jobs.append(lambda: search(self._query, s["results"], s["provider"], s["tavily_key"]))
-        for number, job in enumerate(jobs):
-            threading.Thread(target=work, args=(number, job), daemon=True).start()
-        end = time.monotonic() + DEADLINE
-        while len(results) < len(jobs) and time.monotonic() < end:
-            if self._cancel.wait(0.03):
-                return
-        ready = {n: results.get(n, t("нет ответа вовремя")) for n in range(len(jobs))}
-        sources, failed, problem = [], [], ""
-        for number, result in ready.items():
-            if isinstance(result, list):
-                sources += result
-            elif number < len(self._links):
-                failed.append(self._links[number])
-                problem = t("Страница не прочитана: {0}", result)
-            else:
-                problem = t("Ответ без поиска: {0}", result)
-        if not self._cancel.is_set():
-            self.done.emit(sources, failed, problem)

@@ -19,12 +19,14 @@ import fake_server as fake
 import numpy as np
 from PyQt6.QtCore import QCoreApplication
 
-from core import history, i18n, knowledge, llm_client, updates, voice
+from core import follow, history, i18n, knowledge, llm_client, rag, updates, voice
+from core import scholar_search as scholar
 from core import web_search as web
 from core.audio_listener import PhraseDetector
 from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
 from core.llm_client import ApiError, LLMClient, fetch_models, short_name
+from core.lookup import Lookup, Needs
 
 app = QCoreApplication([])
 DEFAULTS["ui"]["language"] = "ru"
@@ -280,10 +282,10 @@ class WebTest(unittest.TestCase):
         self.assertEqual(web.used("Да [1]", []), [])
         self.assertEqual(web.without_numbers("Да [4], точно [1, 2]."), "Да, точно.")
 
-    def look_up(self, query, links):
+    def look_up(self, query, links, **more):
         got = []
-        lookup = web.WebLookup(query, links, DEFAULTS["web"])
-        lookup.done.connect(lambda *result: got.append(result))
+        lookup = Lookup(Needs(query=query, links=links, web=DEFAULTS["web"], **more))
+        lookup.done.connect(got.append)
         lookup.start()
         end = time.monotonic() + 5
         while not got and time.monotonic() < end:
@@ -301,15 +303,130 @@ class WebTest(unittest.TestCase):
 
         page = web.Source("Страница", "https://a.com", "текст")
         web.search, web.read_page = broken, lambda link: page
-        sources, failed, problem = self.look_up("что", ["https://a.com"])
-        self.assertEqual((sources, failed), ([page], []))
-        self.assertIn("без поиска: нет соединения", problem)
+        found = self.look_up("что", ["https://a.com"])
+        self.assertEqual((found.sources, found.failed), ([page], []))
+        self.assertIn("без поиска: нет соединения", found.problem)
         web.read_page = crash
-        self.assertEqual(self.look_up("", ["https://a.com"])[:2], ([], ["https://a.com"]))
+        found = self.look_up("", ["https://a.com"])
+        self.assertEqual((found.sources, found.failed), ([], ["https://a.com"]))
         web.DEADLINE, web.search = 0.3, lambda *_args: time.sleep(3)
         started = time.monotonic()
-        self.assertIn("вовремя", self.look_up("что", [])[2])
+        self.assertIn("вовремя", self.look_up("что", []).problem)
         self.assertLess(time.monotonic() - started, 1.5)
+
+class ScholarTest(unittest.TestCase):
+    def setUp(self):
+        site = fake.URL.removesuffix("/v1") + "/papers"
+        for name in ("openalex", "semantic"):
+            self.patch(f"{name.upper()}_URL", f"{site}/{name}")
+        self.patch("SERPAPI_URL", f"{site}/google")
+        fake.seen.clear()
+
+    def patch(self, name, value):
+        patcher = mock.patch.object(scholar, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_two_catalogues_are_merged(self):
+        found = scholar.search("Какие есть исследования sleep memory?", 4)
+        self.assertEqual([p.title for p in found], ["Sleep and memory", "Second work", "Third work"])
+        first = found[0]
+        self.assertEqual((first.citations, first.pdf, first.abstract),
+                         (15, "https://x.org/s.pdf", "Sleep helps memory"))
+        self.assertEqual([p.label for p in found],
+                         ["Smith et al., 2024", "Second work, n.d.", "Smith & Иванов, 2021"])
+        self.assertEqual(found[2].pdf, "")  # из каталога берём только веб-адреса
+        self.assertEqual(fake.seen[0][1].get("search") or fake.seen[0][1]["query"], "sleep memory")
+        self.assertEqual(first.google, "https://scholar.google.com/scholar?q=Sleep+and+memory")
+        self.assertEqual(len(scholar.search("one", 3)), 2)  # второй каталог отказал
+
+    def test_years_and_google(self):
+        scholar.search("sleep", 3, recent=True)
+        asked = dict(fake.seen)
+        self.assertRegex(asked["openalex"]["filter"], r"^from_publication_date:20\d\d-01-01$")
+        self.assertRegex(asked["semantic"]["year"], r"^20\d\d-$")
+        paper = scholar.search("sleep", 3, "google", "good")[0]
+        self.assertEqual((paper.authors, paper.venue, paper.year, paper.citations, paper.pdf),
+                         (("J Smith", "A Lee"), "Nature", 2024, 7, "https://x.org/1.pdf"))
+
+    def test_soft_errors(self):
+        for query, error in (("limit", "лимит"), ("html", "ошибкой"), ("odd", "непонятный")):
+            with self.assertRaisesRegex(scholar.ScholarError, error):
+                scholar.search(query)
+        for key, error in (("", "не указан"), ("bad", "не принят")):
+            with self.assertRaisesRegex(scholar.ScholarError, error):
+                scholar.search("sleep", 3, "google", key)
+        self.assertEqual(scholar.search("nothing"), [])
+        self.assertIn("не называй", scholar.context([]))
+        self.patch("TIMEOUT", 0.3)
+        started = time.monotonic()
+        with self.assertRaisesRegex(scholar.ScholarError, "вовремя"):
+            scholar.search("slow")
+        self.assertLess(time.monotonic() - started, 1.2)
+
+    def test_citations(self):
+        paper = scholar.Paper(
+            "Sleep & memory", ("John A. Smith", "Lee, Ann", "Jan van Dijk", "Иванов И. И."), 2024,
+            "Nature", doi="10.1/x_y",
+        )
+        self.assertEqual(
+            scholar.apa(paper),
+            "Smith, J. A., Lee, A., van Dijk, J., & Иванов, И. И. (2024). Sleep & memory. Nature. "
+            "https://doi.org/10.1/x_y",
+        )
+        bib = scholar.bibtex(paper)
+        self.assertTrue(bib.startswith("@article{smith2024sleep,\n"))
+        self.assertIn("title = {{Sleep \\& memory}}", bib)
+        self.assertIn("doi = {10.1/x_y}", bib)
+        same = scholar.labelled([paper, paper, scholar.Paper("T", ("Ann Lee",), 2020)])
+        self.assertEqual([p.label for p in same], ["Smith et al., 2024a", "Smith et al., 2024b", "Lee, 2020"])
+        answer = "Сон полезен [Smith et al., 2024b; Lee, 2020]. Код `a[10]` остаётся."
+        self.assertEqual(scholar.used(answer, same), same[1:])
+        self.assertEqual(scholar.without_labels(answer, same), "Сон полезен. Код `a[10]` остаётся.")
+        self.assertEqual(len(scholar.used("ни на что", same * 2)), 3)
+
+
+class FollowTest(unittest.TestCase):
+    TEXT = (
+        "Индекс ускоряет поиск, но замедляет запись в таблицу. Масштабируемость базы зависит от "
+        "выбора ключа. Для частых чтений подходит B-дерево, а для точных совпадений лучше хеш. "
+        "После большого удаления строк индекс стоит перестроить."
+    ).split()
+
+    def after(self, spoken, place, lost=False):
+        word = follow.match(self.TEXT, spoken, place, lost)
+        return None if word is None else self.TEXT[word - 1]
+
+    def test_reading_is_recognised(self):
+        self.assertEqual(self.after("индекс ускоряет поиск", 0), "поиск,")
+        self.assertEqual(self.after("ну масштабируемости базы как бы зависит", 8), "зависит")
+        self.assertEqual(self.after("после большого удаления строк", 12), "строк")  # пропустили абзац
+        self.assertEqual(self.after("индекс ускоряет поиск", 12), "поиск,")  # вернулись и перечитали
+
+    def test_other_talk_is_ignored(self):
+        for spoken in ("привет как дела сегодня", "слушай а ты завтра придёшь на работу", "и", "", "для"):
+            self.assertIsNone(self.after(spoken, 10), spoken)
+        self.assertIsNone(follow.match([], "индекс", 0))
+        # Прошлая фраза из текста не делает посторонние слова чтением, но помогает коротким.
+        for spoken, word in (("мама мыла раму вчера", None), ("но замедляет", 5), ("запись", 6)):
+            self.assertEqual(follow.match(self.TEXT, spoken, 3, False, "индекс ускоряет поиск"), word)
+
+    def test_works_in_its_own_thread(self):
+        thread, got = follow.SpeechFollower(), []
+        thread.found.connect(lambda *found: got.append(found))
+        thread.missed.connect(lambda: got.append(None))
+        thread.start()
+        text = " ".join(self.TEXT)
+        thread.feed(text, "индекс ускоряет поиск", 0, 5.0, False)
+        thread.feed(text, "совсем другие слова", 3, 6.0, False)
+        end = time.monotonic() + 3
+        while len(got) < 2 and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+        thread.stop()
+        self.assertTrue(thread.wait(2000))
+        self.assertEqual(got, [(3, 5.0), None])
+
 
 class LLMTest(unittest.TestCase):
     def setUp(self):
@@ -485,6 +602,96 @@ class KnowledgeTest(Files):
         text = base.context("как работает индекс postgresql?")
         self.assertIn("ускоряют выборку", text)
         self.assertLess(len(text), 9000)
+
+    # --- поиск по смыслу
+
+    ROUTE = {"base_url": fake.URL, "api_key": "good", "model": "embed-x"}
+
+    def index(self, documents, **route):
+        patcher = mock.patch.object(rag, "CACHE_DIR", self.dir / "rag_cache")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        got = []
+        indexer = rag.Indexer(documents, self.ROUTE | route)
+        indexer.done.connect(lambda *result: got.append(result))
+        indexer.start()
+        end = time.monotonic() + 8
+        while not got and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+        indexer.wait(2000)
+        return got[0]
+
+    def big(self, name="big.md", extra=""):
+        filler = "\n\n".join(f"Абзац {i} о погоде и природе. " * 12 for i in range(60))
+        path = self.dir / name
+        path.write_text(
+            f"{filler}\n\nСотруднику положены каникулы 28 дней.\n\n{filler}{extra}", encoding="utf-8")
+        return str(path)
+
+    def test_search_by_meaning(self):
+        path = self.big()
+        base = knowledge.KnowledgeBase([knowledge.load(path)])
+        question = "Сколько длится отпуск?"
+        self.assertNotIn("28 дней", base.context(question))  # таких слов в файле нет
+        self.assertFalse(base.semantic)
+        route, count, error = self.index(base.documents, model="")
+        self.assertEqual((route["model"], count, error), ("embed-x", len(base.documents[0].chunks), ""))
+        self.assertTrue(base.semantic)
+        vector = rag.embed(route, [question])[0]
+        self.assertIn("28 дней", base.context(question, vector))
+        self.assertLess(len(base.context(question, vector)), 10_000)
+        # Ничего не поменялось — ничего не считаем заново.
+        fake.seen.clear()
+        again = [knowledge.load(path)]
+        self.assertEqual(self.index(again)[1:], (count, ""))
+        self.assertEqual(len(fake.embeds()), 0)
+        self.assertTrue(np.array_equal(again[0].vectors, base.documents[0].vectors))
+        self.assertIs(knowledge.refresh(path, again[0]), again[0])
+        self.big(extra="\n\nНовый абзац.")
+        fresh = knowledge.refresh(path, again[0])
+        self.assertIsNot(fresh, again[0])
+        self.index([fresh])
+        self.assertGreater(len(fake.embeds()), 0)
+
+    def test_meaning_falls_back_to_words(self):
+        documents = [knowledge.load(self.big())]
+        _, count, error = self.index(documents, model="embed-broken")
+        self.assertEqual((count, documents[0].vectors), (0, None))
+        self.assertTrue(error)
+        self.assertEqual(self.index(documents, model="embed-limit")[2], "")  # подождали и досчитали
+        with self.assertRaises(ApiError):
+            rag.embed(self.ROUTE | {"api_key": "good", "model": "embed-broken"}, ["а"])
+
+    def test_damaged_cache_is_rebuilt(self):
+        documents = [knowledge.load(self.big())]
+        self.index(documents)
+        for path in (self.dir / "rag_cache").glob("*.npy"):
+            path.write_bytes(b"broken")
+        self.assertEqual(self.index(documents)[2], "")
+        self.assertIsNotNone(documents[0].vectors)
+
+    def test_fragments_overlap(self):
+        document = knowledge.load(self.big())
+        before, window = document.chunks[0], document.window(1)
+        tail = before[-60:].split()[-1]
+        self.assertIn(tail, window.partition("\n")[0])
+        self.assertTrue(window.endswith(document.chunks[1]))
+        self.assertEqual(document.window(0), before)
+
+    def test_past_sessions(self):
+        folder = self.dir / "notes"
+        folder.mkdir()
+        (folder / "session-1.md").write_text("Решили взять PostgreSQL для склада.", encoding="utf-8")
+        (folder / "session-2.md").write_text("Говорили про отпуск Марата.", encoding="utf-8")
+        (folder / "note.txt").write_text("PostgreSQL", encoding="utf-8")
+        base = knowledge.KnowledgeBase([knowledge.load(p) for p in knowledge.notes(folder)], past=True)
+        self.assertEqual(len(base.documents), 2)
+        text = base.context("Почему решили взять PostgreSQL?")
+        self.assertIn("session-1.md", text)
+        self.assertNotIn("Марата", text)
+        self.assertEqual(base.context("Что такое рекурсия в программировании?"), "")
+        self.assertEqual(knowledge.notes(self.dir / "нет"), [])
 
 
 class HistoryTest(Files):

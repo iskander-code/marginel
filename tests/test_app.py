@@ -3,6 +3,7 @@
 Настройки, история и экспорт лежат во временной папке, запросы идут на поддельный сервер.
 """
 import ctypes
+import random
 import sys
 import tempfile
 import time
@@ -247,7 +248,7 @@ class AppTest(unittest.TestCase):
     def say(self, text):
         self.c.voice.phrase.emit("mic", text)
 
-    def voice(self):
+    def voice(self, key="voice"):
         """Включает режим с микрофоном, которого на самом деле нет."""
         class Silent(main.AudioListener):
             def start(self):
@@ -265,8 +266,9 @@ class AppTest(unittest.TestCase):
             audio.update(saved)
 
         self.addCleanup(back)
-        self.key("voice")
-        self.assertTrue(self.c.voice_on)
+        if key:
+            self.key(key)
+            self.assertTrue(self.c.voice_on)
 
     def test_voice_control(self):
         self.ask("раз")
@@ -482,6 +484,261 @@ class AppTest(unittest.TestCase):
         page.web_on.setChecked(False)
         page.flush()
         self.o.set_web(False)
+
+    # --- научный поиск
+
+    def papers(self, answer="Сон важен [Smith et al., 2024]."):
+        """Подменяет каталоги. Ответ модели — с нужной ссылкой."""
+        from core import scholar_search as scholar
+
+        self.asked = []
+        works = scholar.labelled([
+            scholar.Paper("Sleep <b>x</b>", ("John Smith", "B B", "C C"), 2024, "Nature", 12, "Сон помогает",
+                          "10.1/s", "https://x.org/s.pdf"),
+            scholar.Paper("Other", ("Ann Lee",), 2020),
+        ])
+
+        def search(*args):
+            self.asked.append(args)
+            if isinstance(works, Exception):
+                raise works
+            return works
+
+        self.addCleanup(setattr, scholar, "search", scholar.search)
+        scholar.search = search
+        code = fake.CODE[:]
+        fake.CODE[:] = [answer]
+        self.addCleanup(fake.CODE.__setitem__, slice(None), code)
+        return scholar
+
+    def test_scholar_search(self):
+        self.papers()
+        self.ask("без статей")
+        self.assertEqual(self.asked, [])
+        self.key("scholar")
+        self.assertTrue(self.o.scholar and self.o.cap.isChecked())
+        self.ask("как сон влияет на память")
+        self.assertEqual(self.asked, [("как сон влияет на память", 4, "open", "", False)])
+        self.assertIn("[Smith et al., 2024] Sleep", self.last_request())
+        self.assertIn("не придумывай", self.last_request())
+        view = self.o.chat.turns[-1]
+        self.assertEqual(len(view.papers), 1)  # карточка только той, на которую сослались
+        card = view.papers[0]
+        self.assertTrue(card.isVisible() and card.height() > 40)
+        self.assertNotIn("<b>x</b>", card.text())
+        for part in ("x.org/s.pdf", "doi.org/10.1/s", "scholar.google.com/scholar?q=Sleep", "12"):
+            self.assertIn(part, card.text())
+        saved = app.clipboard().text()
+        card.linkActivated.emit("apa:0")
+        self.assertIn("Smith, J., B, B., & C, C. (2024)", app.clipboard().text())
+        card.linkActivated.emit("bibtex:0")
+        self.assertTrue(app.clipboard().text().startswith("@article{smith2024sleep"))
+        app.clipboard().setText(saved)
+        self.assertIn("Smith et al., 2024] [Sleep", self.c.session["items"][-1]["answer"])
+        self.key("prompter")
+        self.assertEqual(self.o.prompter.script.text, "Сон важен.")
+        self.key("prompter")
+        self.key("scholar")
+        self.ask("подробнее")  # найденное остаётся в памяти разговора
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("Сон помогает", str(fake.chats()[-1]["messages"]))
+
+    def test_scholar_by_voice_and_failure(self):
+        scholar = self.papers()
+        self.voice()
+        self.say("Хорошо, найди статьи про сон")
+        self.ready()
+        self.assertEqual(self.asked[-1][0], "сон")
+        self.assertFalse(self.o.scholar)
+        self.c.retry()
+        self.ready()
+        self.assertEqual(len(self.asked), 2)
+
+        def broken(*_args):
+            raise scholar.ScholarError("лимит запросов исчерпан")
+
+        scholar.search = broken
+        self.say("Хорошо, по школару память")
+        self.ready()
+        view = self.o.chat.turns[-1]
+        self.assertTrue(self.c.turns[-1].answer)
+        self.assertIn("без научного поиска: лимит", view.sources.text())
+        self.assertEqual(view.papers, [])
+
+    def test_scholar_settings(self):
+        page = self.c.launcher.customize
+        form = page.sections["scholar"].form
+        self.assertFalse(form.isRowVisible(page.scholar_key_row))
+        page.scholar_provider.setCurrentIndex(3)
+        self.assertTrue(form.isRowVisible(page.scholar_key_row))
+        page.scholar_key.setText(" k ")
+        page.scholar_years.setCurrentIndex(1)
+        page.scholar_results.setValue(5)
+        self.assertEqual(self.c.config["scholar"], {
+            "enabled": False, "provider": "google", "serpapi_key": "k", "results": 5, "recent": True})
+        page.scholar_provider.setCurrentIndex(0)
+        page.scholar_key.setText("")
+        page.scholar_years.setCurrentIndex(0)
+        page.scholar_results.setValue(4)
+        page.flush()
+
+    # --- поиск по смыслу
+
+    def test_materials_by_meaning(self):
+        from core import rag
+
+        self.addCleanup(setattr, rag, "CACHE_DIR", rag.CACHE_DIR)
+        rag.CACHE_DIR = DIR / "rag_cache"
+        filler = "\n\n".join(f"Абзац {i} о погоде и природе. " * 12 for i in range(60))
+        path, notes = DIR / "rules.md", DIR / "notes"
+        path.write_text(f"{filler}\n\nСотруднику положены каникулы 28 дней.\n\n{filler}", encoding="utf-8")
+        notes.mkdir(exist_ok=True)
+        (notes / "session-1.md").write_text("Решили поднять оклад Марату.", encoding="utf-8")
+        page = self.c.launcher.customize
+        folder = self.c.config["export_dir"]
+
+        def back():
+            page.semantic.setChecked(False)
+            page.past_sessions.setChecked(False)
+            page.embed_model.setEditText("")
+            page.export_dir.setText(folder)
+            page.flush()
+            self.c.set_files([])
+            pump(3, lambda: not self.c.knowledge and not self.c.notes)
+
+        self.addCleanup(back)
+        self.c.set_files([str(path)])
+        page.export_dir.setText(str(notes))
+        page.past_sessions.setChecked(True)
+        page.semantic.setChecked(True)
+        page.flush()
+        self.assertTrue(pump(6, lambda: self.c.embed), page.materials_note.text())
+        self.assertIn("Готово", page.materials_note.text())
+        self.assertIn("прошлые сессии", self.o.attached.full_text())
+        self.ask("Сколько длится отпуск?")
+        system = fake.chats()[-1]["messages"][0]["content"]
+        self.assertIn("28 дней", system)
+        turn, info = self.c.turns[-1], self.o.chat.turns[-1]._info
+        self.assertGreater(turn.mixed, 0)
+        self.assertIn(f"{turn.mixed} фрагмент", info.text())
+        self.assertIn("rules.md", info.toolTip())
+        self.ask("Что решили поднять Марату?")
+        self.assertIn("session-1.md", fake.chats()[-1]["messages"][0]["content"])
+        # Сервис отказал посреди сессии: отвечаем по словам и какое-то время его не трогаем.
+        self.c.embed = self.c.embed | {"model": "embed-broken"}
+        fake.seen.clear()
+        for _ in range(2):
+            self.ask("Какие каникулы положены сотруднику?")
+            self.assertIn("28 дней", fake.chats()[-1]["messages"][0]["content"])
+        self.assertEqual(len(fake.embeds()), 1)
+        self.assertEqual(self.c.turns[-1].error, "")
+
+    # --- суфлёр за голосом и профили
+
+    def follow(self, **ui):
+        script = self.prompter(**ui)
+        letters = random.Random(1)
+        self.words = ["".join(letters.choices("абвгдежзиклмнопрст", k=7)) for _ in range(300)]
+        self.c.turns[-1].answer = " ".join(self.words)
+        self.o._render_last()
+        self.voice(None)
+        return script
+
+    def start_follow(self):
+        self.key("prompter_follow")
+        self.assertTrue(self.c.voice and not self.c.voice_on)
+        self.c.voice.ready = True
+        self.c.voice.listening.emit(True)
+
+    def test_prompter_follows_the_voice(self):
+        script = self.follow()
+        script._resume = 0
+        self.start_follow()
+        voice = self.c.voice
+        self.assertTrue(script.following and self.o.prompter.follow.isVisible())
+        self.assertEqual((voice._cfg["language"], voice._cfg["max_phrase_seconds"]), ("ru", 4.0))
+        place = script.offset
+        pump(0.4)
+        self.assertEqual(script.offset, place)  # молчим — текст стоит
+        self.assertFalse(script._timer.isActive())
+        voice.speaking.emit(True)
+        voice.spoken.emit(" ".join(self.words[24:28]), time.monotonic())
+        self.assertTrue(pump(3, lambda: script.offset > script._line))  # пропустили абзац — догнали
+        self.assertGreaterEqual(script.reading, 28)
+        voice.speaking.emit(False)
+        self.assertTrue(pump(4, lambda: not script._timer.isActive()))
+        place = script.offset
+        pump(0.3)
+        self.assertEqual(script.offset, place)
+        # Посторонний разговор текст не двигает, и в вопросы он не попадает.
+        voice.phrase.emit("mic", "Хорошо, что такое индекс?")
+        for _ in range(2):
+            voice.spoken.emit("мама мыла раму вчера вечером", time.monotonic())
+            pump(0.1)
+        voice.speaking.emit(True)
+        pump(0.3)
+        self.assertEqual((script.offset, len(self.c.turns)), (place, 1))
+        voice.spoken.emit(" ".join(self.words[45:49]), time.monotonic())
+        self.assertTrue(pump(2, lambda: script.offset > place))
+        self.key("prompter")  # закрыли суфлёр — микрофон больше не слушает
+        self.assertIsNone(self.c.voice)
+        self.assertFalse(script.following)
+        self.key("prompter")
+        self.assertIsNotNone(self.c.voice)
+        self.o.hide()
+        self.assertIsNone(self.c.voice)
+        self.o.show()
+        self.key("prompter_follow")
+        self.assertIsNone(self.c.voice)
+        self.assertFalse(script.following)
+
+    def test_phrases_follow_the_voice(self):
+        script = self.follow(prompter_mode="phrases", prompter_column=320)
+        self.start_follow()
+        pump(0.2)
+        self.assertEqual(script.index, 0)
+        self.assertTrue(self.o.prompter.follow.isVisible())  # видно, что микрофон слушает
+        self.c.voice.speaking.emit(True)
+        self.c.voice.spoken.emit(" ".join(self.words[22:26]), time.monotonic())
+        self.assertTrue(pump(2, lambda: script.index > 4))
+        self.assertGreaterEqual(script.reading, 26)
+        self.key("prompter_follow")
+
+    def test_follow_without_speech_model(self):
+        script = self.prompter()
+        self.key("prompter_follow")
+        self.assertFalse(self.c.config["ui"]["prompter_follow"] or script.following)
+        self.assertIsNone(self.c.voice)
+
+    def test_prompter_profiles(self):
+        self.c.config["ui"].update(prompter_profiles=[], prompter_profile=0)
+        self.prompter(prompter_width=700, prompter_top=0, prompter_shift=0)
+        ui, page = self.c.config["ui"], self.c.launcher.customize
+        page.sync()
+        self.addCleanup(lambda: self.c.config.use_profile(0))
+        left = self.o.x()
+        self.key("prompter_profile")
+        self.assertIn("Внешний монитор", self.o.model.full_text())
+        self.key("move_right")
+        self.key("move_down")
+        self.assertEqual((ui["prompter_shift"], ui["prompter_top"]), (20, 20))
+        self.assertEqual(self.o.x(), left + 20)
+        page.prompter_width.setValue(900)
+        page.profile_name.setText("Камера")
+        page.flush()
+        self.assertEqual(self.o.width(), 900)
+        self.key("prompter_profile")
+        self.key("prompter_profile")
+        self.assertEqual((self.o.width(), self.o.x(), page.prompter_top.value()), (700, left, 0))
+        page.profile.setCurrentIndex(1)
+        page.flush()
+        self.assertEqual((self.o.width(), ui["prompter_shift"], page.profile_name.text()), (900, 20, "Камера"))
+        self.assertEqual(page.profile.currentText(), "Камера")
+        ui["prompter_monitor"] = "нет такого"  # монитор отключили: остаёмся на текущем
+        self.o.apply_ui()
+        self.assertEqual(self.o.width(), 900)
+        page.profile_name.setText("")
+        page.flush()
 
     def test_routing_settings(self):
         page = self.c.launcher.customize

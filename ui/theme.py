@@ -55,6 +55,8 @@ def overlay_qss(masked: bool, size: int) -> str:
     #tag, #info {{ color: {muted}; font-size: 11px; }}
     #info {{ padding-left: 4px; }}
     #sources {{ color: {muted}; font-size: 12px; }}
+    #paper {{ color: {muted}; font-size: 12px; background: {field}; border: 1px solid {line};
+              border-radius: 10px; padding: 8px 11px; }}
     #chatNote {{ color: {muted if masked else c["danger"]}; font-size: {size}pt; }}
     #welcome {{ color: {text}; font-size: {size + 9}pt; font-weight: 600; }}
     #composer {{ background: {field}; border: 1px solid {line}; border-radius: 14px; }}
@@ -288,6 +290,16 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
         p.drawEllipse(QRectF(2.5, 2.5, 11, 11))
         p.drawEllipse(QRectF(5.6, 2.5, 4.8, 11))
         lines((2.8, 8), (13.2, 8))
+    elif name == "scholar":  # академическая шапочка
+        p.drawPolygon(QPolygonF([QPointF(8, 3), QPointF(14.6, 6.2), QPointF(8, 9.4), QPointF(1.4, 6.2)]))
+        lines((4.2, 7.8), (4.2, 11.2), (8, 12.9), (11.8, 11.2), (11.8, 7.8))
+    elif name == "follow":  # строки текста и голос
+        lines((2.5, 4), (8, 4))
+        lines((2.5, 8), (6.5, 8))
+        lines((2.5, 12), (8, 12))
+        lines((10, 6.2), (10, 9.8))
+        lines((12, 4.2), (12, 11.8))
+        lines((14, 6.6), (14, 9.4))
     elif name == "mic":
         p.drawRoundedRect(QRectF(6, 2.2, 4, 7), 2, 2)
         p.drawArc(QRectF(3.8, 3.6, 8.4, 8), 180 * 16, 180 * 16)

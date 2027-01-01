@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -144,6 +144,19 @@ DEFAULTS: dict = {
         "results": 4,
         "read_links": True,  # открывать страницы по ссылкам из вопроса
     },
+    "scholar": {
+        "enabled": False,  # включён ли научный поиск в начале сессии
+        "provider": "open",  # open | openalex | semantic | google
+        "serpapi_key": "",
+        "results": 4,
+        "recent": False,  # только за последние 5 лет
+    },
+    "materials": {
+        "semantic": False,  # искать и по смыслу: фрагменты уходят провайдеру эмбеддингов
+        "embed_provider": "",  # пусто — как у основной модели
+        "embed_model": "",  # пусто — первая подходящая у провайдера
+        "past_sessions": False,  # учитывать записи прошлых сессий
+    },
     "screen": {
         "monitor": "",  # пусто — тот, на котором курсор
         "max_side": 1920,
@@ -164,6 +177,11 @@ DEFAULTS: dict = {
         "prompter_column": 0,  # ширина текста; 0 — вся полоска
         "prompter_large": False,
         "prompter_top": 0,  # отступ от верхнего края экрана
+        "prompter_monitor": "",  # пусто — тот, где окно сессии
+        "prompter_shift": 0,  # сдвиг от середины, если камера не по центру
+        "prompter_follow": False,  # прокрутка идёт за голосом
+        "prompter_profile": 0,
+        "prompter_profiles": [],  # место и ширина под каждую камеру, см. PROFILE_KEYS
         "low_end": False,  # экономия: меньше кадров, без анимаций, снимки легче
     },
     "hotkeys": {
@@ -176,10 +194,13 @@ DEFAULTS: dict = {
         "voice": "Ctrl+Alt+M",
         "voice_done": "Ctrl+Alt+D",
         "web": "Ctrl+Alt+G",
+        "scholar": "Ctrl+Alt+H",
         "click_through": "Ctrl+Shift+C",
         "expand": "Ctrl+Alt+Enter",
         "prompter": "Ctrl+Shift+T",
         "prompter_pause": "Ctrl+Shift+Space",
+        "prompter_follow": "Ctrl+Alt+F",
+        "prompter_profile": "Ctrl+Alt+P",
         "previous": "Ctrl+Alt+Left",
         "next": "Ctrl+Alt+Right",
         "scroll_up": "Ctrl+Alt+PageUp",
@@ -199,6 +220,13 @@ PROMPTER_WIDTH = (320, 2400)
 PROMPTER_HEIGHT = (48, 260)
 PROMPTER_COLUMN = (240, 1200)
 PROMPTER_TOP = (0, 300)
+RECENT_YEARS = 5  # что считать недавними статьями
+PROMPTER_SHIFT = (-2000, 2000)
+# Профили суфлёра. Значения активного лежат в самих настройках ui.
+PROFILE_NAMES = ("Ноутбук", "Внешний монитор", "Запасной")
+PROFILE_KEYS = (
+    "prompter_monitor", "prompter_width", "prompter_column", "prompter_top", "prompter_shift",
+)
 # Допустимые значения: config.json могли править вручную.
 _RANGES = {
     ("request_timeout",): (5, 600),
@@ -209,6 +237,8 @@ _RANGES = {
     ("ui", "prompter_width"): PROMPTER_WIDTH,
     ("ui", "prompter_height"): PROMPTER_HEIGHT,
     ("ui", "prompter_top"): PROMPTER_TOP,
+    ("ui", "prompter_shift"): PROMPTER_SHIFT,
+    ("scholar", "results"): (3, 5),
     ("screen", "max_side"): (640, 4096),
     ("web", "results"): (3, 5),
     ("audio", "rms_threshold"): (0.0005, 0.5),
@@ -368,9 +398,68 @@ class Config:
         if ui["prompter_column"]:
             low, high = PROMPTER_COLUMN
             ui["prompter_column"] = max(low, min(high, ui["prompter_column"]))
+        if data["scholar"]["provider"] not in ("open", "openalex", "semantic", "google"):
+            data["scholar"]["provider"] = DEFAULTS["scholar"]["provider"]
+        if data["materials"]["embed_provider"] not in data["providers"]:
+            data["materials"]["embed_provider"] = ""
+        self._repair_profiles()
         for name in ("geometry", "big_geometry"):
             if not all(type(v) is int and abs(v) < 100_000 for v in data["ui"][name]):
                 data["ui"][name] = []
+
+    def _repair_profiles(self) -> None:
+        ui = self.data["ui"]
+        ranges = {key: _RANGES[("ui", key)] for key in PROFILE_KEYS if ("ui", key) in _RANGES}
+        fixed = []
+        for saved in (ui["prompter_profiles"] + [{}] * len(PROFILE_NAMES))[:len(PROFILE_NAMES)]:
+            saved = saved if isinstance(saved, dict) else {}
+            profile = {"name": saved["name"][:40] if isinstance(saved.get("name"), str) else ""}
+            for key in PROFILE_KEYS:
+                value = saved.get(key)
+                if type(value) is type(DEFAULTS["ui"][key]):
+                    low, high = ranges.get(key, (None, None))
+                    profile[key] = value if low is None else max(low, min(high, value))
+            if profile.get("prompter_column"):
+                low, high = PROMPTER_COLUMN
+                profile["prompter_column"] = max(low, min(high, profile["prompter_column"]))
+            fixed.append(profile)
+        ui["prompter_profiles"] = fixed
+        ui["prompter_profile"] = max(0, min(len(fixed) - 1, int(ui["prompter_profile"])))
+
+    def profile_name(self, index: int) -> str:
+        saved = self.data["ui"]["prompter_profiles"]
+        return (saved[index]["name"] if index < len(saved) else "") or t(PROFILE_NAMES[index])
+
+    def store_profile(self, name: str | None = None) -> None:
+        """Запоминает нынешнее место суфлёра в активном профиле."""
+        ui = self.data["ui"]
+        if not ui["prompter_profiles"]:
+            self._repair_profiles()
+        profile = ui["prompter_profiles"][ui["prompter_profile"]]
+        profile.update({key: ui[key] for key in PROFILE_KEYS})
+        if name is not None:
+            profile["name"] = "" if name == t(PROFILE_NAMES[ui["prompter_profile"]]) else name[:40]
+
+    def use_profile(self, index: int) -> None:
+        """Переключает профиль. Новый начинается с того, что стоит сейчас."""
+        self.store_profile()
+        ui = self.data["ui"]
+        ui["prompter_profile"] = index
+        ui.update({k: v for k, v in ui["prompter_profiles"][index].items() if k in PROFILE_KEYS})
+        self.store_profile()
+
+    def embed_route(self) -> dict | None:
+        """Куда обращаться за эмбеддингами. None — выключено или провайдер не настроен."""
+        chosen = self.data["materials"]
+        item = self.data["providers"][chosen["embed_provider"] or self.data["provider"]]
+        if not chosen["semantic"] or not item["base_url"].strip():
+            return None
+        if not item["api_key"] and not is_local(item["base_url"]):
+            return None
+        return {
+            "base_url": item["base_url"], "api_key": item["api_key"],
+            "model": chosen["embed_model"].strip(),
+        }
 
     def save(self) -> str:
         """Атомарно сохраняет настройки. Возвращает текст ошибки или пустую строку."""

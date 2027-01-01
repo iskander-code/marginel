@@ -13,13 +13,13 @@ from PyQt6.QtWidgets import (
 from core import i18n, updates, voice
 from core.audio_listener import local_whisper_available, loopback_devices
 from core.config import (
-    APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, PROMPTER_HEIGHT, PROMPTER_SPEED,
-    PROMPTER_TOP,
-    PROMPTER_WIDTH, THINKING, Config, is_local,
+    APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, PROFILE_NAMES, PROMPTER_HEIGHT, PROMPTER_SHIFT,
+    PROMPTER_SPEED, PROMPTER_TOP, PROMPTER_WIDTH, RECENT_YEARS, THINKING, Config, is_local,
 )
 from core.hotkeys import parse_hotkey
 from core.i18n import UI_LANGUAGES, t
 from core.llm_client import describe_error, fetch_models
+from core.scholar_search import PROVIDERS as CATALOGS
 from core.web_search import PROVIDERS
 from ui.overlay import MAX_OPACITY, MIN_OPACITY
 from ui.widgets import Button, Card, CheckBox, Combo, HotkeyField, Page, label
@@ -34,10 +34,13 @@ HOTKEY_TITLES = {
     "voice": "Управлять голосом",
     "voice_done": "Я договорил",
     "web": "Поиск в сети",
+    "scholar": "Научный поиск",
     "click_through": "Клики сквозь окно",
     "expand": "Размер окна",
     "prompter": "Суфлёр",
     "prompter_pause": "Пауза суфлёра",
+    "prompter_follow": "Суфлёр за голосом",
+    "prompter_profile": "Профиль суфлёра",
     "previous": "Предыдущий ответ",
     "next": "Следующий ответ",
     "scroll_up": "Листать вверх",
@@ -59,6 +62,7 @@ KEY_PAGES = {  # где получить ключ
     "Groq": "https://console.groq.com/keys",
 }
 TAVILY_PAGE = "https://app.tavily.com"
+SERPAPI_PAGE = "https://serpapi.com/manage-api-key"
 
 
 class Note(QLabel):
@@ -96,7 +100,9 @@ class CustomizePage(Page):
             "prompter": self._prompter_card(),
             "sound": self._sound_card(),
             "voice": self._voice_card(),
+            "materials": self._materials_card(),
             "web": self._web_card(),
+            "scholar": self._scholar_card(),
             "session": self._session_card(),
             "hotkeys": self._hotkeys_card(),
         }
@@ -105,12 +111,15 @@ class CustomizePage(Page):
         for card in self.sections.values():
             self.body.addWidget(card)
         self.body.addStretch(1)
-        for note in (self.model_note, self.routing_note, self.spare_note, self.stt_note, self.hotkey_note):
+        for note in (self.model_note, self.routing_note, self.spare_note, self.stt_note, self.hotkey_note,
+                     self.embed_note, self.materials_note):
             note.setText("")
         self._show_provider()
         self._sync_spares()
         self._sync_sound()
         self._sync_web()
+        self._sync_scholar()
+        self._sync_materials()
         self._loading = False
 
     # --- карточки ----------------------------------------------------------
@@ -281,14 +290,9 @@ class CustomizePage(Page):
             t("Замечать скопированный текст во время сессии"), self.config["clipboard_watch"]
         )
         self.monitor = Combo()
-        self.monitor.addItem(t("Тот, на котором курсор"), "")
-        for number, screen in enumerate(QGuiApplication.screens(), start=1):
-            size = screen.size() * screen.devicePixelRatio()
-            self.monitor.addItem(t("Монитор {0} ({1}×{2})", number, size.width(), size.height()), screen.name())
-        saved = self.config["screen"]["monitor"]
-        if self.monitor.findData(saved) < 0:
-            self.monitor.addItem(t("Прежний монитор (не подключён)"), saved)
-        self.monitor.setCurrentIndex(self.monitor.findData(saved))
+        self._list_monitors(
+            self.monitor, t("Тот, на котором курсор"), self.config["screen"]["monitor"]
+        )
         self.monitor.currentIndexChanged.connect(self._touch)
         self.detail = Combo()
         for text, side in ((t("Экономно"), 1280), (t("Обычно"), 1920), (t("Мелкий текст"), 2880)):
@@ -391,15 +395,62 @@ class CustomizePage(Page):
         self.prompter_column.setCurrentIndex(self.prompter_column.findData(ui["prompter_column"]))
         self.prompter_column.currentIndexChanged.connect(self._sync_prompter)
         self.prompter_large = self._check(t("Крупные буквы: видно с вытянутой руки"), ui["prompter_large"])
+        self.prompter_follow = self._check(t("Прокручивать за голосом"), ui["prompter_follow"])
+        self.prompter_follow.setToolTip(t(
+            "Пока открыт суфлёр, микрофон слушает чтение, и фразы уходят на распознавание из "
+            "раздела «Звук». Замолчите — текст остановится. Если распознавания нет, текст едет с "
+            "обычной скоростью."
+        ))
+        self.profile = Combo()
+        for index in range(len(PROFILE_NAMES)):
+            self.profile.addItem(self.config.profile_name(index), index)
+        self.profile.setCurrentIndex(ui["prompter_profile"])
+        self.profile.currentIndexChanged.connect(self._switch_profile)
+        self.profile_name = self._line(self.config.profile_name(ui["prompter_profile"]))
+        self.profile_name.setMaxLength(40)
+        self.prompter_monitor = Combo()
+        self._list_monitors(self.prompter_monitor, t("Тот, где окно сессии"), ui["prompter_monitor"])
+        self.prompter_monitor.currentIndexChanged.connect(self._touch)
+        self.prompter_shift = number(PROMPTER_SHIFT, 10, pixels, ui["prompter_shift"])
+        self.prompter_shift.setToolTip(t(
+            "Если камера не по центру экрана: минус сдвигает влево, плюс вправо. Полоску можно "
+            "двигать и клавишами, которыми двигают окно."
+        ))
         card.row(t("Показ"), self.prompter_mode)
-        card.row(t("Ширина текста"), self.prompter_column)
-        card.row(t("Ширина полоски"), self.prompter_width)
+        card.row("", self.prompter_follow)
         card.row("", self.prompter_large)
         card.row(t("Обычная скорость"), self.prompter_speed)
         card.row(t("Высота полоски"), self.prompter_height)
+        about = self._note()
+        card.row("", about)
+        about.setText(t(
+            "Место и ширина хранятся отдельно для каждого профиля: сделайте по одному на каждую камеру."
+        ))
+        card.row(t("Профиль"), self.profile)
+        card.row(t("Название"), self.profile_name)
+        card.row(t("Монитор"), self.prompter_monitor)
+        card.row(t("Ширина текста"), self.prompter_column)
+        card.row(t("Ширина полоски"), self.prompter_width)
         card.row(t("Отступ сверху"), self.prompter_top)
+        card.row(t("Сдвиг вбок"), self.prompter_shift)
         card.form.setRowVisible(self.prompter_width, not ui["prompter_column"])
         return card
+
+    @staticmethod
+    def _list_monitors(combo: Combo, first: str, saved: str) -> None:
+        combo.addItem(first, "")
+        for number, screen in enumerate(QGuiApplication.screens(), start=1):
+            size = screen.size() * screen.devicePixelRatio()
+            combo.addItem(t("Монитор {0} ({1}×{2})", number, size.width(), size.height()), screen.name())
+        if combo.findData(saved) < 0:
+            combo.addItem(t("Прежний монитор (не подключён)"), saved)
+        combo.setCurrentIndex(combo.findData(saved))
+
+    def _switch_profile(self, index: int) -> None:
+        if not self._loading:
+            self.config.use_profile(index)
+            self.sync()
+            self._timer.start()
 
     def _sync_prompter(self, *_args) -> None:
         form = self.sections["prompter"].form
@@ -521,6 +572,109 @@ class CustomizePage(Page):
         form.setRowVisible(self.web_key_row, self.web_provider.currentData() == "tavily")
         self._touch()
 
+    def _scholar_card(self) -> Card:
+        scholar = self.config["scholar"]
+        card = Card(
+            t("Научный поиск"),
+            t("Перед ответом программа ищет статьи по вашему вопросу и просит модель ссылаться "
+            "только на найденное. Включается шапочкой в окне сессии. Текст вопроса, а при включённом звуке и "
+            "услышанная фраза, уходит выбранному каталогу. На английском находится больше."),
+        )
+        self.scholar_on = self._check(t("Включать в начале сессии"), scholar["enabled"])
+        self.scholar_provider = Combo()
+        for value, title in CATALOGS.items():
+            self.scholar_provider.addItem(title, value)
+        self.scholar_provider.setCurrentIndex(self.scholar_provider.findData(scholar["provider"]))
+        self.scholar_provider.currentIndexChanged.connect(self._sync_scholar)
+        self.scholar_key = self._line(scholar["serpapi_key"], secret=True)
+        self.scholar_key.setPlaceholderText(t("Вставьте ключ"))
+        get = Button(t("Получить ключ"))
+        get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SERPAPI_PAGE)))
+        self.scholar_key_row = self._beside(self.scholar_key, get)
+        self.scholar_results = self._spin(QSpinBox(minimum=3, maximum=5), scholar["results"])
+        self.scholar_years = Combo()
+        self.scholar_years.addItem(t("Все"), False)
+        self.scholar_years.addItem(t("Последние {0} лет", RECENT_YEARS), True)
+        self.scholar_years.setCurrentIndex(int(scholar["recent"]))
+        self.scholar_years.currentIndexChanged.connect(self._touch)
+        card.row("", self.scholar_on)
+        card.row(t("Каталог"), self.scholar_provider)
+        card.row("API Key", self.scholar_key_row)
+        card.row(t("Статей"), self.scholar_results)
+        card.row(t("Годы"), self.scholar_years)
+        return card
+
+    def _sync_scholar(self, *_args) -> None:
+        form = self.sections["scholar"].form
+        form.setRowVisible(self.scholar_key_row, self.scholar_provider.currentData() == "google")
+        self._touch()
+
+    def _materials_card(self) -> Card:
+        chosen = self.config["materials"]
+        card = Card(
+            t("Материалы"),
+            t("Обычно фрагменты ищутся по словам и на этом компьютере. Поиск по смыслу находит и то, "
+            "что сказано другими словами, но для него все фрагменты больших файлов уходят "
+            "выбранному провайдеру, а потом и каждый вопрос."),
+        )
+        self.semantic = self._check(t("Искать и по смыслу"), chosen["semantic"])
+        self.semantic.toggled.connect(self._sync_materials)
+        self.embed_provider = Combo()
+        self.embed_provider.addItem(t("Как у основной модели"), "")
+        for name in self.config["providers"]:
+            self.embed_provider.addItem(name, name)
+        self.embed_provider.setCurrentIndex(
+            max(0, self.embed_provider.findData(chosen["embed_provider"]))
+        )
+        self.embed_provider.currentIndexChanged.connect(self._switch_embed_provider)
+        self.embed_model = Combo(editable=True)
+        self.embed_model.lineEdit().setPlaceholderText(t("Выбрать автоматически"))
+        self.embed_model.setEditText(chosen["embed_model"])
+        self.embed_model.editTextChanged.connect(self._touch)
+        self.load_embed = Button(t("Загрузить модели"))
+        self.load_embed.clicked.connect(self._fetch_embed)
+        self.embed_note, self.materials_note = self._note(), self._note()
+        self.past_sessions = self._check(
+            t("Учитывать прошлые сессии (файлы .md из папки записей)"), chosen["past_sessions"]
+        )
+        self.past_sessions.setToolTip(t(
+            "К вопросу добавляются подходящие фрагменты прошлых записей, они уходят модели. При "
+            "поиске по смыслу все записи из папки уходят и провайдеру эмбеддингов."
+        ))
+        self.embed_row = self._beside(self.embed_model, self.load_embed)
+        card.row("", self.past_sessions)
+        card.row("", self.semantic)
+        card.row(t("Провайдер"), self.embed_provider)
+        card.row("Model ID", self.embed_row)
+        card.row("", self.embed_note)
+        card.row("", self.materials_note)
+        return card
+
+    def _sync_materials(self, *_args) -> None:
+        form, on = self.sections["materials"].form, self.semantic.isChecked()
+        form.setRowVisible(self.embed_provider, on)
+        form.setRowVisible(self.embed_row, on)
+        if not on:
+            self.embed_note.setText("")
+        self._touch()
+
+    def _switch_embed_provider(self, *_args) -> None:
+        """У другого провайдера свои модели: прежнее имя ему не подойдёт."""
+        was, self._loading = self._loading, True
+        self.embed_model.clear()
+        self.embed_model.setEditText("")
+        self._loading = was
+        self._touch()
+
+    def _fetch_embed(self) -> None:
+        self._touch()
+        item = self.config["providers"][self.embed_provider.currentData() or self.config["provider"]]
+        self._fetch(self.embed_model, self.load_embed, self.embed_note, item["base_url"], item["api_key"])
+
+    def show_materials(self, text: str) -> None:
+        """Состояние поиска по смыслу."""
+        self.materials_note.setText(text)
+
     def _updates_card(self) -> Card:
         card = Card(t("Обновления"), t("Установлена версия {0}.", APP_VERSION))
         self.auto_update = self._check(
@@ -632,6 +786,16 @@ class CustomizePage(Page):
             tavily_key=self.web_key.text().strip(), results=self.web_results.value(),
             read_links=self.web_links.isChecked(),
         )
+        config["scholar"].update(
+            enabled=self.scholar_on.isChecked(), provider=self.scholar_provider.currentData(),
+            serpapi_key=self.scholar_key.text().strip(), results=self.scholar_results.value(),
+            recent=self.scholar_years.currentData(),
+        )
+        config["materials"].update(
+            semantic=self.semantic.isChecked(), embed_provider=self.embed_provider.currentData(),
+            embed_model=self.embed_model.currentText().strip(),
+            past_sessions=self.past_sessions.isChecked(),
+        )
         config["screen"].update(
             monitor=self.monitor.currentData(), max_side=self.detail.currentData()
         )
@@ -650,7 +814,14 @@ class CustomizePage(Page):
             prompter_column=self.prompter_column.currentData(),
             prompter_large=self.prompter_large.isChecked(),
             prompter_top=self.prompter_top.value(),
+            prompter_monitor=self.prompter_monitor.currentData(),
+            prompter_shift=self.prompter_shift.value(),
+            prompter_follow=self.prompter_follow.isChecked(),
             low_end=self.low_end.isChecked(),
+        )
+        config.store_profile(self.profile_name.text().strip())
+        self.profile.setItemText(
+            self.profile.currentIndex(), config.profile_name(config["ui"]["prompter_profile"])
         )
         config["audio"].update(
             source=self.source.currentData(),
@@ -680,6 +851,26 @@ class CustomizePage(Page):
         self.opacity.setValue(MAX_OPACITY - ui["opacity"])
         self.masked.setChecked(ui["masked"])
         self.prompter_mode.setCurrentIndex(self.prompter_mode.findData(ui["prompter_mode"]))
+        self.prompter_follow.setChecked(ui["prompter_follow"])
+        self.profile.setCurrentIndex(ui["prompter_profile"])
+        name = self.config.profile_name(ui["prompter_profile"])
+        if self.profile_name.text() != name:
+            self.profile_name.setText(name)
+        for combo, key in (
+            (self.prompter_monitor, "prompter_monitor"), (self.prompter_column, "prompter_column"),
+        ):
+            if combo.findData(ui[key]) < 0:
+                lost = key == "prompter_monitor"
+                combo.addItem(
+                    t("Прежний монитор (не подключён)") if lost else f"{ui[key]}{t(' точек')}", ui[key]
+                )
+            combo.setCurrentIndex(combo.findData(ui[key]))
+        for box, key in (
+            (self.prompter_width, "prompter_width"), (self.prompter_top, "prompter_top"),
+            (self.prompter_shift, "prompter_shift"),
+        ):
+            box.setValue(ui[key])
+        self._sync_prompter()
         self._loading = False
 
     # --- поведение ---------------------------------------------------------
@@ -788,6 +979,8 @@ class CustomizePage(Page):
             button.setEnabled(self.stt_mode.currentData() == "cloud")
             speech = [m for m in models if "whisper" in m.lower() or "transcri" in m.lower()]
             models = speech or models
+        elif combo is self.embed_model:
+            models = [m for m in models if "embed" in m.lower()] or models
         elif not spare and provider != self.config["provider"]:
             return  # пока шёл запрос, выбрали другого провайдера
         if error:

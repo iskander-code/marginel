@@ -184,6 +184,31 @@ COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
         "kk": ("іздеуді өшір",),
         "en": ("turn off search", "turn off web search"),
     },
+    "scholar_on": {
+        "ru": ("включи научный поиск", "включи школар"),
+        "kk": ("ғылыми іздеуді қос",),
+        "en": ("turn on scholar", "turn on scholar search"),
+    },
+    "scholar_off": {
+        "ru": ("выключи научный поиск", "выключи школар"),
+        "kk": ("ғылыми іздеуді өшір",),
+        "en": ("turn off scholar", "turn off scholar search"),
+    },
+    "follow_on": {
+        "ru": ("следи за голосом", "суфлер за голосом"),
+        "kk": ("дауысқа ілес",),
+        "en": ("follow my voice",),
+    },
+    "follow_off": {
+        "ru": ("не следи за голосом",),
+        "kk": ("дауысқа ілеспе",),
+        "en": ("stop following my voice",),
+    },
+    "profile": {
+        "ru": ("смени профиль", "другой профиль"),
+        "kk": ("профильді ауыстыр",),
+        "en": ("switch profile", "change profile"),
+    },
     "voice_off": {
         "ru": ("выключи голос", "не слушай меня", "выключи микрофон"),
         "kk": ("дауысты өшір", "мені тыңдама"),
@@ -191,7 +216,7 @@ COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 # Ошибка распознавания не должна ничего стереть или закрыть: только точное совпадение.
-EXACT = {"clear", "wipe", "end", "voice_off", "listen_off", "hide"}
+EXACT = {"follow_on", "follow_off", "clear", "wipe", "end", "voice_off", "listen_off", "hide"}
 SPEED = ("скорость", "жылдамдық", "speed")
 # После этих слов идёт запрос для поиска в сети. Первое показывается в «Помощи».
 SEARCH = {
@@ -200,6 +225,15 @@ SEARCH = {
     "kk": ("ізде", "гуглда", "интернеттен ізде"),
     "en": ("search", "search for", "google", "look up", "search the web for"),
 }
+# То же для научного поиска.
+SCHOLAR = {
+    "ru": ("найди статьи", "найди статью", "найди научные статьи", "поищи статьи", "найди исследования",
+           "по школару", "в школаре", "школар", "по сколару", "сколар"),
+    "kk": ("мақала тап", "мақалалар тап", "ғылыми мақала тап", "мақала ізде"),
+    "en": ("find papers", "find articles", "find studies", "search papers", "search scholar", "scholar"),
+}
+# «Найди статьи про сон»: предлог к теме не относится.
+LINKING = {"про", "о", "об", "по", "on", "about", "for", "туралы"}
 # Слово-обращение по умолчанию и то, как его ещё пишет распознавание.
 CALL_WORDS = {"ru": ("хорошо",), "kk": ("жарайды",), "en": ("alright", "all right")}
 # «Хорошо, спасибо» говорят собеседнику: если после обращения только такие слова, это не вопрос.
@@ -218,13 +252,18 @@ _EXACT_PHRASES = {
 }
 # Длинные первыми: «найди в сети» раньше, чем «найди».
 _SEARCH_WORDS = sorted(
-    (phrase.split() for phrases in SEARCH.values() for phrase in phrases), key=len, reverse=True
+    (
+        (phrase.split(), action)
+        for action, table in (("search", SEARCH), ("scholar", SCHOLAR))
+        for phrases in table.values() for phrase in phrases
+    ),
+    key=lambda item: len(item[0]), reverse=True,
 )
 
 
 @dataclass(frozen=True)
 class Heard:
-    action: str       # имя из COMMANDS, либо ask, search, speed
+    action: str       # имя из COMMANDS, либо ask, search, scholar, speed
     text: str = ""    # вопрос для ask и search, сказанная команда для остальных
     number: int = 0
 
@@ -242,7 +281,7 @@ def examples() -> list[str]:
     """По одной фразе на команду на языке интерфейса."""
     language = i18n.current()
     first, *rest = (phrases[language][0] for phrases in COMMANDS.values())
-    return [first, f"{SEARCH[language][0]} …", *rest]
+    return [first, f"{SEARCH[language][0]} …", f"{SCHOLAR[language][0]} …", *rest]
 
 
 def _plain(word: str) -> str:
@@ -291,14 +330,19 @@ def _command(words: list[str]) -> tuple[str, int] | None:
     return action, 0
 
 
-def _search(rest: str, said: list[tuple[str, int]]) -> str | None:
-    """Запрос для поиска. Пустая строка — искать попросили, но не сказали что."""
+def _search(rest: str, said: list[tuple[str, int]]) -> tuple[str, str] | None:
+    """Где искать и что. Пустой запрос — искать попросили, но не сказали что."""
     words = [word for word, _ in said]
-    for start in _SEARCH_WORDS:
-        if words[:len(start)] == start:
-            return rest[said[len(start) - 1][1]:].strip(SEPARATORS)
-    if words[-1] == "ізде":  # по-казахски глагол стоит и в конце
-        return rest[:said[-2][1]]
+    for start, action in _SEARCH_WORDS:
+        size = len(start)
+        if words[:size] == start:
+            while action == "scholar" and size < len(words) and words[size] in LINKING:
+                size += 1
+            return action, rest[said[size - 1][1]:].strip(SEPARATORS)
+        # По-казахски глагол стоит и в конце: «ауа райын ізде», «ұйқы туралы мақала тап».
+        if start[-1] in ("ізде", "тап") and len(words) > size and words[-size:] == start:
+            size += words[-size - 1] in LINKING and len(words) > size + 1
+            return action, rest[:said[-size - 1][1]]
     return None
 
 
@@ -319,7 +363,7 @@ def parse(text: str, name: str, called: bool = False) -> Heard | None:
         return Heard(found[0], rest.rstrip(SEPARATORS), found[1])
     if not called and SMALL_TALK.issuperset(words):
         return None
-    query = _search(rest, said)
-    if query is not None:
-        return Heard("search", query) if query else None
+    asked = _search(rest, said)
+    if asked:
+        return Heard(*asked) if asked[1] else None
     return Heard("ask", rest[0].upper() + rest[1:])

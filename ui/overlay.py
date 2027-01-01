@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core import winapi
-from core.config import APP_NAME, BREVITY
+from core.config import APP_NAME, BREVITY, PROMPTER_SHIFT, PROMPTER_TOP
 from core.i18n import t
 from core.llm_client import short_name
 from ui import theme
@@ -130,6 +130,10 @@ class Overlay(QWidget):
     smart_toggled = pyqtSignal()
     voice_requested = pyqtSignal()
     web_toggled = pyqtSignal()
+    scholar_toggled = pyqtSignal()
+    follow_requested = pyqtSignal()
+    prompter_switched = pyqtSignal()
+    prompter_moved = pyqtSignal()
 
     def __init__(self, ui: dict):
         super().__init__(
@@ -143,6 +147,8 @@ class Overlay(QWidget):
         self.prompting = False  # окно свёрнуто в полоску суфлёра
         self.smart = False      # следующий вопрос уйдёт умной модели
         self.web = False        # перед ответом искать в сети
+        self.scholar = False    # перед ответом искать статьи
+        self._home = None       # монитор, на котором было обычное окно
         self._glass = MAX_OPACITY
         self._limit = 440
         self._position = ""
@@ -262,6 +268,9 @@ class Overlay(QWidget):
         self.globe = tool(self.toggle_web)
         self.globe.setCheckable(True)
         tools.addWidget(self.globe)
+        self.cap = tool(self.toggle_scholar)
+        self.cap.setCheckable(True)
+        tools.addWidget(self.cap)
         self.styles = QButtonGroup(self)
         for number, (value, (title, _)) in enumerate(BREVITY.items()):
             button = QPushButton(t(title), checkable=True)
@@ -283,11 +292,13 @@ class Overlay(QWidget):
         self.prompter.close_requested.connect(self.toggle_prompter)
         self.prompter.voice_requested.connect(self.voice_requested)
         self.prompter.mode_requested.connect(self.prompter_mode_requested)
+        self.prompter.follow_requested.connect(self.follow_requested)
         self.prompter.hide()
         root.addWidget(self.prompter, 1)
         self._listening = self._voice = False
         self.set_voice(False)
         self.set_web(False)
+        self.set_scholar(False)
 
     def _toggle_smart(self) -> None:
         self.set_smart(not self.smart)
@@ -308,6 +319,18 @@ class Overlay(QWidget):
         tip = t("Поиск в сети включён") if on else t("Поиск в сети выключен")
         self.globe.setToolTip(tip)
         self.globe.setAccessibleName(tip)
+        self._paint_icons()
+
+    def toggle_scholar(self) -> None:
+        self.set_scholar(not self.scholar)
+        self.scholar_toggled.emit()
+
+    def set_scholar(self, on: bool) -> None:
+        self.scholar = on
+        self.cap.setChecked(on)
+        tip = t("Научный поиск включён") if on else t("Научный поиск выключен")
+        self.cap.setToolTip(tip)
+        self.cap.setAccessibleName(tip)
         self._paint_icons()
 
     def set_routing(self, enabled: bool) -> None:
@@ -361,6 +384,7 @@ class Overlay(QWidget):
         self.strip.setIcon(theme.icon("prompter", idle))
         self.star.setIcon(theme.icon("star", c["accent"] if self.smart else idle, self.smart))
         self.globe.setIcon(theme.icon("globe", c["accent"] if self.web else idle))
+        self.cap.setIcon(theme.icon("scholar", c["accent"] if self.scholar else idle))
         self.prompter.look(self.ui["masked"], idle)
         self.chat.welcome.paint_icons(idle)
         self.send.setIcon(theme.icon(
@@ -566,6 +590,14 @@ class Overlay(QWidget):
 
     def nudge(self, dx: int, dy: int) -> None:
         """Сдвигает окно с клавиатуры, не выпуская его за край монитора."""
+        if self.prompting:  # полоску ставят под камеру точнее, и место запоминается
+            low, high = PROMPTER_SHIFT
+            self.ui["prompter_shift"] = max(low, min(high, self.ui["prompter_shift"] + dx // 3))
+            low, high = PROMPTER_TOP
+            self.ui["prompter_top"] = max(low, min(high, self.ui["prompter_top"] + dy // 3))
+            self._place_prompter()
+            self.prompter_moved.emit()
+            return
         screen = QGuiApplication.screenAt(self.geometry().center()) or self.screen()
         area = screen.availableGeometry()
         x = max(area.left(), min(area.right() - self.width() + 1, self.x() + dx))
@@ -662,6 +694,7 @@ class Overlay(QWidget):
         current = self._current
         if not self.prompting:
             self.save_geometry()
+            self._home = QGuiApplication.screenAt(self.geometry().center()) or self.screen()
             self.prompting = True
             for part in (self.bar, self.glass_row, self.chat, self.live, self.bottom):
                 part.hide()
@@ -669,6 +702,7 @@ class Overlay(QWidget):
             self._feed_prompter()
             self._place_prompter()
             self.prompter.setFocus()
+            self.prompter_switched.emit()
             return
         self.prompter.hide()
         self.bar.show()
@@ -684,17 +718,21 @@ class Overlay(QWidget):
         self._keep_place()
         self.input.setFocus()
         self.update()
+        self.prompter_switched.emit()
 
     def _place_prompter(self) -> None:
-        """По центру верха того монитора, на котором было окно: там камера."""
-        screen = QGuiApplication.screenAt(self.geometry().center()) or self.screen()
+        """Вверху монитора из профиля или того, на котором было окно: там камера."""
+        screens = {s.name(): s for s in QGuiApplication.screens()}
+        home = self._home if self._home in screens.values() else self.screen()
+        screen = screens.get(self.ui["prompter_monitor"]) or home
         area = screen.availableGeometry()
         column = self.ui["prompter_column"]
         width = min(column + MARGINS if column else int(self.ui["prompter_width"]), area.width())
         height = round(self.ui["prompter_height"] * (LARGE if self.ui["prompter_large"] else 1))
         self.layout().activate()  # иначе спрятанные части не дадут окну сжаться
+        middle = screen.geometry().left() + (screen.geometry().width() - width) // 2
         self.setGeometry(
-            screen.geometry().left() + (screen.geometry().width() - width) // 2,
+            max(area.left(), min(area.right() + 1 - width, middle + self.ui["prompter_shift"])),
             area.top() + min(self.ui["prompter_top"], area.height() - height), width, height,
         )
 
@@ -751,6 +789,13 @@ class Overlay(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._fit()
+        if self.prompting:
+            self.prompter_switched.emit()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self.prompting:
+            self.prompter_switched.emit()
 
     def event(self, event) -> bool:
         # Qt может пересоздать системное окно, тогда стили WinAPI нужно вернуть.

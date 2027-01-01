@@ -11,3 +11,4 @@ exports/
 replica/
 build/
 dist/
+rag_cache/

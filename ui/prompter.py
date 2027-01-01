@@ -1,8 +1,11 @@
 """Суфлёр: одна-две крупные строки ответа, которые прокручиваются сами, или короткие фразы."""
 from __future__ import annotations
 
+import math
 import re
 import time
+from bisect import bisect_right
+from collections import deque
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -13,6 +16,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidg
 
 from core.config import PROMPTER_SPEED
 from core.i18n import t
+from core.scholar_search import without_labels
 from core.web_search import without_numbers
 from ui import theme
 from ui.chat import tool
@@ -27,6 +31,10 @@ LARGE = 1.35       # во сколько раз выше полоска и бу�
 PHRASE_WORDS, PHRASE_CHARS = 4, 24
 PHRASE_HOLD = 0.6  # первая фраза держится дольше
 SENTENCE_END = ".!?…:;"
+CATCH_UP = 0.5     # за сколько секунд прокрутка примерно догоняет голос
+REREAD = 1.5       # на сколько строк назад надо вернуться в чтении, чтобы текст поехал обратно
+TEMPO = (0.8, 5.5)  # слов в секунду: пределы для темпа, измеренного по голосу
+MISSES = 2         # столько раз подряд сказано не по тексту: ждём, пока вернутся к нему
 SOFT = 36          # ширина мягкого края подложки
 LONG_WORD = 24     # букв: слово длиннее можно переносить
 TWO_LINES_FROM = 72  # в полоске ниже этой высоты помещается только одна строка
@@ -110,6 +118,14 @@ class Script(QWidget):
         self._resume = 0.0
         self._last = 0.0
         self._drawn = 0          # на сколько точек экрана сдвинут нарисованный текст
+        self.following = False   # текст идёт за голосом
+        self.voiced = False      # сейчас говорят
+        self.misses = 0
+        self._goal = 0.0         # слово, которое сейчас произносят
+        self._tempo = self.speed / 60
+        self._match: tuple[int, float] | None = None  # последнее узнанное слово и его время
+        self._speech: deque[list] = deque(maxlen=12)  # когда говорили: начало, конец
+        self._starts: list[int] = [0]  # номер первого слова в каждой строке
         self._timer = QTimer(self, singleShot=True)
         self._timer.timeout.connect(self._tick)
         self.set_lite(False)
@@ -142,6 +158,7 @@ class Script(QWidget):
         if restart:
             self._stop()
             self.offset, word = 0.0, 0
+            self._goal, self.misses, self._match = 0.0, 0, None
             self._resume = time.monotonic() + HOLD
         self.text, self._quiet = text, quiet
         if self.by_phrases:
@@ -155,7 +172,7 @@ class Script(QWidget):
     def set_speed(self, speed: int) -> None:
         self._stop()
         self._left *= self.speed / speed
-        self.speed = speed
+        self.speed, self._tempo = speed, speed / 60
         self.sync()
 
     def set_paused(self, paused: bool) -> None:
@@ -167,18 +184,144 @@ class Script(QWidget):
         self._stop()
         if self.by_phrases:
             self.index = max(0, min(len(self._phrases) - 1, self.index + lines))
+            self._goal, self._match = float(self._word()), None
             self._left = self._duration()
             self._arrange()
             return
         row = round(self.offset / self._line) + lines
         self.offset = max(0.0, min(self._end(), row * self._line))
+        self._goal, self._match, self.misses = self._word_at(self.offset), None, 0
         self._resume = time.monotonic() + HOLD
         self.update()
         self.sync()
 
+    # --- за голосом ----------------------------------------------------------
+
+    def set_following(self, on: bool) -> None:
+        """Включает прокрутку за голосом. Без неё текст едет с обычной скоростью."""
+        if on == self.following:
+            return
+        self._stop()
+        self.following, self.voiced, self.misses = on, False, 0
+        self._goal, self._match = float(self._word()), None
+        self._tempo = self.speed / 60
+        self._speech.clear()
+        self._count_words()
+        self.sync()
+
+    def set_voiced(self, on: bool) -> None:
+        """Человек заговорил или замолчал."""
+        if not self.following or on == self.voiced:
+            return
+        if self._timer.isActive():
+            self._advance(time.monotonic())
+        self._stop()
+        self.voiced = on
+        if on:
+            self._speech.append([time.monotonic(), None])
+        elif self._speech:
+            self._speech[-1][1] = time.monotonic()
+        self.sync()
+
+    def heard_at(self, word: int, moment: float) -> None:
+        """К этому времени договорили до слова с номером word."""
+        if not self.following:
+            return
+        self._stop()
+        if self._match:
+            spoken = self._talked(self._match[1], moment)
+            words = word - self._match[0]
+            if spoken > 0.8 and words > 0:
+                low, high = TEMPO
+                self._tempo = (self._tempo + max(low, min(high, words / spoken))) / 2
+        self._match, self.misses = (word, moment), 0
+        # Пока речь распознавали, человек читал дальше.
+        ahead = self._talked(moment, time.monotonic()) * self._tempo
+        self._goal = min(float(self._total()), word + ahead)
+        self._last = time.monotonic()
+        if self.by_phrases:
+            self._jump()
+        self.sync()
+
+    def not_heard(self) -> None:
+        """Сказанное на текст не похоже: человек отвлёкся."""
+        self.misses += 1
+        if self.misses >= MISSES:
+            self._stop()
+            self.sync()
+
+    @property
+    def reading(self) -> int:
+        """Номер слова, которое сейчас читают вслух."""
+        return round(self._goal) if self.following else self._word()
+
+    def _talked(self, start: float, end: float) -> float:
+        """Сколько секунд из этого промежутка говорили."""
+        return sum(
+            max(0.0, min(end, finish or end) - max(start, begin)) for begin, finish in self._speech
+        )
+
+    def _total(self) -> int:
+        return len(self.text.split())
+
+    def _count_words(self) -> None:
+        """Номер первого слова каждой строки: по нему слово превращается в место на экране."""
+        starts = [found.start() for found in re.finditer(r"\S+", self._layout.text())]
+        self._starts = [
+            bisect_right(starts, self._layout.lineAt(n).textStart() - 1)
+            for n in range(self._layout.lineCount())
+        ] or [0]
+
+    def _place(self, word: float) -> float:
+        """Сдвиг, при котором это слово читается в верхней части полоски."""
+        row = max(0, bisect_right(self._starts, word) - 1)
+        end = self._starts[row + 1] if row + 1 < len(self._starts) else self._total()
+        share = min(1.0, (word - self._starts[row]) / max(1, end - self._starts[row]))
+        return max(0.0, min(self._end(), (row + share - 0.5) * self._line))
+
+    def _word_at(self, offset: float) -> float:
+        if not self.following or not offset:
+            return offset / self._line * self._words
+        return float(self._starts[min(len(self._starts) - 1, round(offset / self._line))])
+
+    def _advance(self, now: float) -> float:
+        """Двигает место чтения, пока говорят. Возвращает, сколько секунд прошло."""
+        passed, self._last = max(0.0, min(0.25, now - self._last)), now
+        if self.voiced and self.misses < MISSES:
+            self._goal = min(float(self._total()), self._goal + passed * self._tempo)
+        return passed
+
+    def _gap(self) -> float:
+        """Сколько точек прокрутке до голоса. Небольшое возвращение назад не считается."""
+        gap = self._place(self._goal) - self.offset
+        return gap if gap > 0.4 or gap < -REREAD * self._line else 0.0
+
+    def _jump(self) -> None:
+        """Показывает фразу, в которой сейчас голос."""
+        index = max(0, sum(start <= self._goal for start, _ in self._phrases) - 1)
+        if index > self.index or index < self.index - 1:
+            self.index = index
+            self._arrange()
+
+    def _follow_tick(self, now: float) -> None:
+        passed = self._advance(now)
+        if self.by_phrases:
+            self._jump()
+        elif gap := self._gap():
+            step = abs(gap) * (1 - math.exp(-passed / CATCH_UP))
+            # Последние точки проходим ровно, иначе текст долго доползает.
+            step = min(abs(gap), max(step, passed * self._line))
+            self.offset += math.copysign(step, gap)
+            if round(self.offset * self.devicePixelRatioF()) != self._drawn:
+                self.update()
+        self.sync()
+
     def sync(self) -> None:
         """Таймер работает, только когда есть что двигать."""
-        if self.by_phrases:
+        if self.following:
+            talking = self.voiced and self.misses < MISSES and self._goal < self._total()
+            more = talking or not self.by_phrases and bool(self._gap())
+        elif self.by_phrases:
             more = self.index < len(self._phrases) - 1
         else:
             more = self.offset < self._end()
@@ -195,6 +338,8 @@ class Script(QWidget):
 
     def _delay(self) -> int:
         """Миллисекунд до следующего изменения на экране."""
+        if self.following:
+            return 100 if self.by_phrases else LITE_FRAME if self.lite else FRAME
         if self.by_phrases:
             return max(1, round(self._left * 1000))
         wait = self._resume - time.monotonic()
@@ -267,11 +412,16 @@ class Script(QWidget):
             self._lay_out(self.text, size)
             self._words = max(1.0, len(self.text.split()) / max(1, self._layout.lineCount()))
             self.offset = min(self.offset, self._end())
+            if self.following:
+                self._count_words()
         self.update()
         self.sync()
 
     def _tick(self) -> None:
         now = time.monotonic()
+        if self.following:
+            self._follow_tick(now)
+            return
         if self.by_phrases:
             self.index += 1
             self._left = self._duration()
@@ -343,6 +493,7 @@ class Prompter(QWidget):
     close_requested = pyqtSignal()
     voice_requested = pyqtSignal()
     mode_requested = pyqtSignal()
+    follow_requested = pyqtSignal()
 
     def __init__(self, speed: int):
         super().__init__()
@@ -362,8 +513,15 @@ class Prompter(QWidget):
         left.setFixedWidth(SIDE)
         self.mode = tool(self.mode_requested.emit)
         self.mode.setIconSize(QSize(16, 16))
-        QHBoxLayout(left).addWidget(self.mode, 0, Qt.AlignmentFlag.AlignLeft)
-        left.layout().setContentsMargins(0, 0, 0, 0)
+        self.follow = tool(self.follow_requested.emit)
+        self.follow.setIconSize(QSize(16, 16))
+        self._following = False  # микрофон слушает чтение
+        tools = QHBoxLayout(left)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(2)
+        tools.addWidget(self.mode)
+        tools.addWidget(self.follow)
+        tools.addStretch(1)
         row.addWidget(left)
         self.script = Script()
         row.addWidget(self.script, 1)
@@ -388,7 +546,7 @@ class Prompter(QWidget):
         row.addLayout(side)
         self._notice = QTimer(self, singleShot=True, interval=1500)
         self._notice.timeout.connect(self._show_label)
-        for part in (self.mode, self.pause, self.back, self.label):
+        for part in (self.mode, self.follow, self.pause, self.back, self.label):
             policy = part.sizePolicy()
             policy.setRetainSizeWhenHidden(True)  # кнопки прячутся, а текст не сдвигается
             part.setSizePolicy(policy)
@@ -412,6 +570,13 @@ class Prompter(QWidget):
         self._voice = active
         self.reveal()
 
+    def set_following(self, active: bool) -> None:
+        """active — микрофон действительно слушает, а не просто включена настройка."""
+        self._following = active
+        self.script.set_following(active)
+        self._paint_pause()
+        self.reveal()
+
     @property
     def bare(self) -> bool:
         """Видна только колонка текста: кнопки появляются под мышью и на паузе."""
@@ -422,6 +587,8 @@ class Prompter(QWidget):
     def reveal(self) -> None:
         for part in (self.mode, self.pause, self.back, self.label):
             part.setVisible(not self.bare)
+        # Пока микрофон слушает чтение, это видно всегда.
+        self.follow.setVisible(not self.bare or self._following)
         if self.window() is not self:
             self.window().update()
 
@@ -455,6 +622,9 @@ class Prompter(QWidget):
         self.pause.setIcon(theme.icon("play" if paused else "pause", self._idle))
         phrases_on = self.script.by_phrases
         self.mode.setIcon(theme.icon("scroll" if phrases_on else "phrases", self._idle))
+        on = self._following
+        self.follow.setIcon(theme.icon("follow", theme.COLOR["listening"] if on else self._idle))
+        self.follow.setToolTip(t("Не следить за голосом") if on else t("Прокручивать за голосом"))
         self.mode.setToolTip(t("Показывать прокруткой") if phrases_on else t("Показывать фразами"))
         self.pause.setToolTip(t("Продолжить (пробел)") if paused else t("Пауза (пробел)"))
 
@@ -463,6 +633,8 @@ class Prompter(QWidget):
         fresh, self._turn = turn is not self._turn, turn
         if turn.answer or turn.error:
             answer = without_numbers(turn.answer) if turn.sources else turn.answer
+            if turn.papers:
+                answer = without_labels(answer, turn.papers)
             text = plain(answer, self.renderer) if answer else turn.error
             self.script.set_text(text, restart=fresh)
         else:
