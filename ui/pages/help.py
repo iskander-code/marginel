@@ -77,10 +77,13 @@ class HelpPage(Page):
             self._keys.addWidget(key, row, column)
             self._keys.addWidget(label(title), row, column + 1)
         self._spoken.setText(
-            t("Включите режим клавишами {0} и скажите «{1}», а затем команду. Любые другие слова "
-              "станут вопросом. В суфлёре можно назвать скорость числом. Чтобы не ждать паузы, нажмите {2}: сказанное выполнится сразу, даже без обращения.\n\n{3}.",
-              pretty(self.config["hotkeys"]["voice"]), voice.call_word(self.config["voice"]["name"]),
-              pretty(self.config["hotkeys"]["voice_done"]), " · ".join(voice.examples()))
+            t("Включите режим клавишами {0} и говорите одной фразой: «{1}, {4}». Любые другие слова "
+              "станут вопросом. Обращение работает только в начале фразы, одно оно ничего не "
+              "делает. В суфлёре можно назвать скорость числом. Чтобы не ждать паузы, нажмите "
+              "{2}: сказанное выполнится сразу, даже без обращения.\n\n{3}.",
+              pretty(self.config["hotkeys"]["voice"]), voice.call_title(self.config["voice"]["name"]),
+              pretty(self.config["hotkeys"]["voice_done"]), " · ".join(voice.examples()),
+              voice.examples()[0])
         )
         key = pretty(self.config["hotkeys"]["click_through"])
         self._through.setText(

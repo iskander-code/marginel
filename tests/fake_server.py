@@ -22,7 +22,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def page(self):
+        """Страницы для чтения по ссылке."""
+        text = "<title>Заметка</title><p>" + "Индекс ускоряет поиск. " * 20
+        if self.path in ("/moved", "/loop"):
+            self.reply(302, "", extra=[("location", "/page" if self.path == "/moved" else "/loop")])
+        elif self.path == "/picture":
+            self.reply(200, "x", "image/png")
+        elif self.path in ("/page", "/long"):
+            self.reply(200, text * (200 if self.path == "/long" else 1), "text/html; charset=utf-8")
+        else:
+            self.reply(404, "")
+
     def do_GET(self):
+        if not self.path.startswith("/v1"):
+            return self.page()
         if self.headers.get("authorization") != "Bearer good":
             return self.reply(401, '{"error":{"message":"bad key"}}')
         names = ("models/b-model", "a-model", "spare", "whisper-x")
@@ -34,6 +48,13 @@ class Handler(BaseHTTPRequestHandler):
             seen.append(("stt", raw))
             return self.reply(200, '{"text":"Какая столица Франции?"}')
         body = json.loads(raw)
+        if self.path == "/tavily":
+            key = self.headers.get("authorization", "").removeprefix("Bearer ")
+            if key != "good":
+                return self.reply(432 if key == "limit" else 401, '{"detail":{"error":"no"}}')
+            found = [{"title": h, "url": f"https://{h}/", "content": body["query"]}
+                     for h in ("a.com", "b.org", "c.net", "d.io")]
+            return self.reply(200, json.dumps({"results": found[:body["max_results"]]}))
         if self.path.endswith(":generateContent"):
             seen.append(("gemini", {"path": self.path, "key": self.headers.get("x-goog-api-key"),
                                     **body}))

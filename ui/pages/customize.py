@@ -10,15 +10,17 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QSlider, QSpinBox, QWidget,
 )
 
-from core import i18n, updates
+from core import i18n, updates, voice
 from core.audio_listener import local_whisper_available, loopback_devices
 from core.config import (
     APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, PROMPTER_HEIGHT, PROMPTER_SPEED,
+    PROMPTER_TOP,
     PROMPTER_WIDTH, THINKING, Config, is_local,
 )
 from core.hotkeys import parse_hotkey
 from core.i18n import UI_LANGUAGES, t
 from core.llm_client import describe_error, fetch_models
+from core.web_search import PROVIDERS
 from ui.overlay import MAX_OPACITY, MIN_OPACITY
 from ui.widgets import Button, Card, CheckBox, Combo, HotkeyField, Page, label
 
@@ -31,6 +33,7 @@ HOTKEY_TITLES = {
     "listen": "Слушать звук",
     "voice": "Управлять голосом",
     "voice_done": "Я договорил",
+    "web": "Поиск в сети",
     "click_through": "Клики сквозь окно",
     "expand": "Размер окна",
     "prompter": "Суфлёр",
@@ -55,6 +58,7 @@ KEY_PAGES = {  # где получить ключ
     "OpenRouter": "https://openrouter.ai/keys",
     "Groq": "https://console.groq.com/keys",
 }
+TAVILY_PAGE = "https://app.tavily.com"
 
 
 class Note(QLabel):
@@ -92,6 +96,7 @@ class CustomizePage(Page):
             "prompter": self._prompter_card(),
             "sound": self._sound_card(),
             "voice": self._voice_card(),
+            "web": self._web_card(),
             "session": self._session_card(),
             "hotkeys": self._hotkeys_card(),
         }
@@ -105,6 +110,7 @@ class CustomizePage(Page):
         self._show_provider()
         self._sync_spares()
         self._sync_sound()
+        self._sync_web()
         self._loading = False
 
     # --- карточки ----------------------------------------------------------
@@ -340,7 +346,14 @@ class CustomizePage(Page):
         card.row("Язык · Тіл · Language", self.ui_language)
         card.row(t("Прозрачность"), self._beside(self.opacity, self.opacity_value))
         card.row(t("Размер шрифта"), self.font_size)
-        for box in (self.masked, self.hidden):
+        self.low_end = self._check(
+            t("Экономия ресурсов: для слабого ноутбука и работы от батареи"), ui["low_end"]
+        )
+        self.low_end.setToolTip(t(
+            "Без анимаций и бликов, суфлёр обновляется реже, снимки экрана легче. "
+            "Мелкий текст на снимках модель может разобрать хуже."
+        ))
+        for box in (self.masked, self.hidden, self.low_end):
             card.row("", box)
         return card
 
@@ -348,8 +361,9 @@ class CustomizePage(Page):
         ui = self.config["ui"]
         card = Card(
             t("Суфлёр"),
-            t("Узкая полоска вверху экрана, под камерой. Ответ прокручивается сам. Скорость "
-            "меняет колесо мыши над полоской. Размер букв зависит от высоты."),
+            t("Полоска вверху экрана, под камерой. Чтобы глаза не бегали по строке, выберите узкую "
+            "колонку или короткие фразы. Скорость меняет колесо мыши над полоской, размер букв "
+            "зависит от её высоты."),
         )
 
         def number(limits, step, suffix, value):
@@ -361,10 +375,36 @@ class CustomizePage(Page):
         self.prompter_speed = number(PROMPTER_SPEED, 10, t(" слов/мин"), ui["prompter_speed"])
         self.prompter_width = number(PROMPTER_WIDTH, 20, pixels, ui["prompter_width"])
         self.prompter_height = number(PROMPTER_HEIGHT, 4, pixels, ui["prompter_height"])
-        card.row(t("Обычная скорость"), self.prompter_speed)
+        self.prompter_top = number(PROMPTER_TOP, 4, pixels, ui["prompter_top"])
+        self.prompter_mode = Combo()
+        self.prompter_mode.addItem(t("Прокрутка"), "scroll")
+        self.prompter_mode.addItem(t("Короткие фразы по 2–4 слова"), "phrases")
+        self.prompter_mode.setCurrentIndex(self.prompter_mode.findData(ui["prompter_mode"]))
+        self.prompter_mode.currentIndexChanged.connect(self._touch)
+        self.prompter_column = Combo()
+        self.prompter_column.addItem(t("Во всю полоску"), 0)
+        for width in sorted({280, 320, 360, 480, 640, ui["prompter_column"]} - {0}):
+            name = f"{width}{pixels}"
+            self.prompter_column.addItem(
+                t("{0}, около 3 слов в строке", name) if width in (320, 360) else name, width
+            )
+        self.prompter_column.setCurrentIndex(self.prompter_column.findData(ui["prompter_column"]))
+        self.prompter_column.currentIndexChanged.connect(self._sync_prompter)
+        self.prompter_large = self._check(t("Крупные буквы: видно с вытянутой руки"), ui["prompter_large"])
+        card.row(t("Показ"), self.prompter_mode)
+        card.row(t("Ширина текста"), self.prompter_column)
         card.row(t("Ширина полоски"), self.prompter_width)
+        card.row("", self.prompter_large)
+        card.row(t("Обычная скорость"), self.prompter_speed)
         card.row(t("Высота полоски"), self.prompter_height)
+        card.row(t("Отступ сверху"), self.prompter_top)
+        card.form.setRowVisible(self.prompter_width, not ui["prompter_column"])
         return card
+
+    def _sync_prompter(self, *_args) -> None:
+        form = self.sections["prompter"].form
+        form.setRowVisible(self.prompter_width, not self.prompter_column.currentData())
+        self._touch()
 
     def _sound_card(self) -> Card:
         audio = self.config["audio"]
@@ -435,17 +475,51 @@ class CustomizePage(Page):
     def _voice_card(self) -> Card:
         card = Card(
             t("Управление голосом"),
-            t("Скажите обращение, затем команду или вопрос. Список команд — в «Помощи». Пока режим "
+            t("Начните фразу с обращения и сразу, без паузы, скажите команду или вопрос. Если слово "
+            "часто звучит в разговоре и мешает, впишите своё. Список команд — в «Помощи». Пока режим "
             "включён, фразы с микрофона уходят на распознавание, выбранное в разделе «Звук»."),
         )
         self.voice_name = self._line(self.config["voice"]["name"])
-        self.voice_name.setPlaceholderText(t("Компьютер"))
+        self.voice_name.setPlaceholderText(voice.call_word(""))
         self.voice_start = self._check(
             t("Включать вместе с сессией"), self.config["voice"]["with_session"]
         )
         card.row(t("Обращение"), self.voice_name)
         card.row("", self.voice_start)
         return card
+
+    def _web_card(self) -> Card:
+        web = self.config["web"]
+        card = Card(
+            t("Поиск в сети"),
+            t("Перед ответом программа ищет по вашему вопросу и показывает источники. Включается "
+            "глобусом в окне сессии. Текст вопроса, а при включённом звуке и услышанная фраза, "
+            "уходит выбранному поисковику."),
+        )
+        self.web_on = self._check(t("Включать в начале сессии"), web["enabled"])
+        self.web_links = self._check(t("Читать страницы по ссылкам из вопроса"), web["read_links"])
+        self.web_provider = Combo()
+        for value, title in PROVIDERS.items():
+            self.web_provider.addItem(title, value)
+        self.web_provider.setCurrentIndex(self.web_provider.findData(web["provider"]))
+        self.web_provider.currentIndexChanged.connect(self._sync_web)
+        self.web_key = self._line(web["tavily_key"], secret=True)
+        self.web_key.setPlaceholderText(t("Вставьте ключ"))
+        get = Button(t("Получить ключ"))
+        get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(TAVILY_PAGE)))
+        self.web_key_row = self._beside(self.web_key, get)
+        self.web_results = self._spin(QSpinBox(minimum=3, maximum=5), web["results"])
+        card.row("", self.web_on)
+        card.row("", self.web_links)
+        card.row(t("Поисковик"), self.web_provider)
+        card.row("API Key", self.web_key_row)
+        card.row(t("Результатов"), self.web_results)
+        return card
+
+    def _sync_web(self, *_args) -> None:
+        form = self.sections["web"].form
+        form.setRowVisible(self.web_key_row, self.web_provider.currentData() == "tavily")
+        self._touch()
 
     def _updates_card(self) -> Card:
         card = Card(t("Обновления"), t("Установлена версия {0}.", APP_VERSION))
@@ -553,6 +627,11 @@ class CustomizePage(Page):
         config["voice"].update(
             name=self.voice_name.text().strip(), with_session=self.voice_start.isChecked()
         )
+        config["web"].update(
+            enabled=self.web_on.isChecked(), provider=self.web_provider.currentData(),
+            tavily_key=self.web_key.text().strip(), results=self.web_results.value(),
+            read_links=self.web_links.isChecked(),
+        )
         config["screen"].update(
             monitor=self.monitor.currentData(), max_side=self.detail.currentData()
         )
@@ -567,6 +646,11 @@ class CustomizePage(Page):
             prompter_speed=self.prompter_speed.value(),
             prompter_width=self.prompter_width.value(),
             prompter_height=self.prompter_height.value(),
+            prompter_mode=self.prompter_mode.currentData(),
+            prompter_column=self.prompter_column.currentData(),
+            prompter_large=self.prompter_large.isChecked(),
+            prompter_top=self.prompter_top.value(),
+            low_end=self.low_end.isChecked(),
         )
         config["audio"].update(
             source=self.source.currentData(),
@@ -595,6 +679,7 @@ class CustomizePage(Page):
         ui = self.config["ui"]
         self.opacity.setValue(MAX_OPACITY - ui["opacity"])
         self.masked.setChecked(ui["masked"])
+        self.prompter_mode.setCurrentIndex(self.prompter_mode.findData(ui["prompter_mode"]))
         self._loading = False
 
     # --- поведение ---------------------------------------------------------

@@ -5,6 +5,9 @@ Pygments>=2.17
 numpy>=1.26
 PyAudioWPatch>=0.2.12
 pypdf>=5.0
+ddgs>=9.16
+beautifulsoup4>=4.12
+lxml>=5.0
 # Text recognition in scanned PDFs (built into Windows, works offline):
 winrt-runtime>=3.0
 winrt-Windows.Data.Pdf>=3.0

@@ -9,13 +9,16 @@ import threading
 import time
 import wave
 from collections import deque
+from typing import TYPE_CHECKING
 
-import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core import winapi
 from core.i18n import t
 from core.llm_client import describe_error, transcribe
+
+if TYPE_CHECKING:
+    import numpy as np
 
 log = logging.getLogger("overlay")
 TARGET_RATE = 16000
@@ -51,6 +54,8 @@ def loopback_devices() -> list[str]:
 
 def to_mono16k(pcm: bytes, channels: int, rate: int) -> np.ndarray:
     """int16 PCM → моно float32 16 кГц."""
+    import numpy as np  # 11 МБ памяти: загружаем, только когда включают звук
+
     data = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
     if channels > 1:
         data = data[: len(data) // channels * channels].reshape(-1, channels).mean(axis=1)
@@ -65,6 +70,8 @@ def to_mono16k(pcm: bytes, channels: int, rate: int) -> np.ndarray:
 
 
 def to_wav(samples: np.ndarray) -> bytes:
+    import numpy as np
+
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as out:
         out.setnchannels(1)
@@ -88,6 +95,9 @@ class PhraseDetector:
         self.silence = silence
         self.max_seconds = max_seconds
         self._preroll: deque[tuple[bytes, float]] = deque()
+        self.tail = False   # фраза — продолжение той, что упёрлась в лимит длины
+        self._cut = False
+        self._gap = 0.0     # тишина после прошлой фразы
         self._reset()
 
     @property
@@ -98,6 +108,7 @@ class PhraseDetector:
         """Закрывает фразу сразу, не дожидаясь паузы."""
         phrase = b"".join(self._chunks) if self.speaking else None
         self._reset()
+        self._cut, self._gap = False, 0.0
         return phrase
 
     def _limit(self, rms: float, seconds: float) -> float:
@@ -117,17 +128,23 @@ class PhraseDetector:
         """Принимает кусок звука (пустой = тишина). Возвращает готовую фразу или None."""
         rms = 0.0
         if pcm:
+            import numpy as np
+
             samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
             rms = float(np.sqrt(np.mean(samples**2))) / 32768
         loud = rms >= self._limit(rms, seconds) if pcm else False
 
         if not self._chunks:
             if not loud:
+                self._gap += seconds
+                if self._gap >= self.silence:
+                    self._cut = False
                 if pcm:
                     self._preroll.append((pcm, seconds))
                     while sum(s for _, s in self._preroll) > PREROLL_SECONDS:
                         self._preroll.popleft()
                 return None
+            self.tail, self._cut = self._cut, False
             self._chunks = [p for p, _ in self._preroll]
             self._length = sum(s for _, s in self._preroll)
             self._preroll.clear()
@@ -142,12 +159,16 @@ class PhraseDetector:
             self._quiet += seconds
 
         if self._quiet >= self.silence or self._length >= self.max_seconds:
-            return self.finish()
+            cut = self._quiet < self.silence
+            phrase = self.finish()
+            self._cut = cut
+            return phrase
         return None
 
 
 class AudioListener(QThread):
     phrase = pyqtSignal(str, str)  # источник (system | mic) и распознанный текст
+    continued = pyqtSignal(str, str)  # то же, но перед этим не было паузы
     status = pyqtSignal(str)     # ход работы
     listening = pyqtSignal(bool)  # захват реально начался / закончился
     failed = pyqtSignal(str)
@@ -258,7 +279,7 @@ class AudioListener(QThread):
                 if self._finish.is_set():
                     self._finish.clear()
                     if "mic" in detectors:
-                        self._ready(streams, "mic", detectors["mic"].finish())
+                        self._ready(streams, "mic", detectors["mic"].finish(), detectors["mic"].tail)
                         self._report(False)
                 now = time.monotonic()
                 for source, moment in last.items():
@@ -313,19 +334,20 @@ class AudioListener(QThread):
         return stream, channels, rate
 
     def _feed(self, detectors, streams, source: str, pcm: bytes, seconds: float) -> None:
-        self._ready(streams, source, detectors[source].feed(pcm, seconds))
+        detector = detectors[source]
+        self._ready(streams, source, detector.feed(pcm, seconds), detector.tail)
         if source == "mic":
-            self._report(detectors[source].speaking)
+            self._report(detector.speaking)
 
     def _report(self, speaking: bool) -> None:
         if speaking != self._speaking:
             self._speaking = speaking
             self.speaking.emit(speaking)
 
-    def _ready(self, streams, source: str, ready: bytes | None) -> None:
+    def _ready(self, streams, source: str, ready: bytes | None, tail: bool) -> None:
         if ready:
             _, channels, rate = streams[source]
-            self._enqueue((source, to_mono16k(ready, channels, rate)))
+            self._enqueue((source, to_mono16k(ready, channels, rate), tail))
 
     def _find_device(self, audio) -> dict | None:
         name = self._cfg.get("device", "")
@@ -337,7 +359,7 @@ class AudioListener(QThread):
         self.status.emit(t("Выбранное устройство не найдено, слушаю основное"))
         return None
 
-    def _enqueue(self, item: tuple[str, np.ndarray]) -> None:
+    def _enqueue(self, item: tuple[str, np.ndarray, bool]) -> None:
         if self._phrases.full():  # распознавание отстаёт: важнее свежие фразы
             try:
                 self._phrases.get_nowait()
@@ -349,7 +371,7 @@ class AudioListener(QThread):
         try:
             while not self._stop.is_set():
                 try:
-                    source, samples = self._phrases.get(timeout=0.2)
+                    source, samples, tail = self._phrases.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 self._recognizing = True
@@ -366,7 +388,7 @@ class AudioListener(QThread):
                     return
                 self.status.emit("")
                 if text and not text.lower().startswith(HALLUCINATIONS):
-                    self.phrase.emit(source, text)
+                    (self.continued if tail else self.phrase).emit(source, text)
         except RuntimeError:
             pass  # приложение закрывается
 

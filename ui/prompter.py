@@ -1,23 +1,34 @@
-"""Суфлёр: одна-две крупные строки ответа, которые прокручиваются сами."""
+"""Суфлёр: одна-две крупные строки ответа, которые прокручиваются сами, или короткие фразы."""
 from __future__ import annotations
 
+import re
 import time
 
-from PyQt6.QtCore import QPointF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush, QColor, QFont, QLinearGradient, QPainter, QPen, QTextDocument, QTextLayout, QTextOption,
+    QTransform,
 )
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from core.config import PROMPTER_SPEED
 from core.i18n import t
+from core.web_search import without_numbers
 from ui import theme
 from ui.chat import tool
 from ui.markdown import MarkdownRenderer
 
 SIDE = 80          # ширина места под кнопки и имя модели
+MARGINS = 2 * (SIDE + 19)  # всё, что по бокам от текста, вместе с рамкой окна
 STEP = 10          # слов в минуту за один шаг колеса
 HOLD = 1.2         # секунд до начала прокрутки, чтобы найти глазами первую строку
+FRAME, LITE_FRAME = 16, 50  # мс между кадрами прокрутки: обычно и в режиме экономии
+LARGE = 1.35       # во сколько раз выше полоска и буквы в крупном размере
+PHRASE_WORDS, PHRASE_CHARS = 4, 24
+PHRASE_HOLD = 0.6  # первая фраза держится дольше
+SENTENCE_END = ".!?…:;"
+SOFT = 36          # ширина мягкого края подложки
+LONG_WORD = 24     # букв: слово длиннее можно переносить
 TWO_LINES_FROM = 72  # в полоске ниже этой высоты помещается только одна строка
 
 
@@ -29,8 +40,55 @@ def plain(answer: str, renderer: MarkdownRenderer) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def phrases(text: str) -> list[tuple[int, str]]:
+    """Делит текст на порции по 2–4 слова: (номер первого слова, порция).
+
+    Порция кончается вместе с предложением или на запятой, не обрывается
+    на предлоге и не оставляет последнее слово в одиночестве.
+    """
+    result, done = [], 0
+    for line in text.splitlines():
+        words, start = line.split(), 0
+        while start < len(words):
+            count, size = 0, 0
+            for word in words[start:start + PHRASE_WORDS]:
+                if count >= 2 and size + len(word) > PHRASE_CHARS:
+                    break
+                count += 1
+                size += len(word) + 1
+                numbered = count == 1 and word[:-1].isdigit()  # «1.» — это номер пункта
+                if word[-1] in SENTENCE_END and not numbered or count >= 2 and word[-1] in ",—–":
+                    break
+            last = words[start + count - 1]
+            rest = len(words) - start - count
+            if last[-1] not in SENTENCE_END + ",—–":
+                if count > 2 and rest and len(last) <= 2:
+                    count -= 1
+                elif rest == 1 or rest and words[start + count][-1] in SENTENCE_END:
+                    count += 1 if count < PHRASE_WORDS else -1
+            result.append((done + start, " ".join(words[start:start + count])))
+            start += count
+        done += len(words)
+    return result
+
+
+def breakable(text: str) -> str:
+    """Слишком длинным словам (ссылки, код) разрешает перенос внутри."""
+    return re.sub(
+        r"\S{%d,}" % (LONG_WORD + 1),
+        lambda found: "\u200b".join(
+            found[0][i:i + LONG_WORD] for i in range(0, len(found[0]), LONG_WORD)
+        ),
+        text,
+    )
+
+
 class Script(QWidget):
-    """Текст, который едет вверх с заданной скоростью. Время считается по часам."""
+    """Текст суфлёра: едет вверх или сменяется фразами. Время считается по часам.
+
+    Таймер одноразовый: в прокрутке он ждёт сдвига на следующую точку экрана,
+    во фразах — следующей фразы. Когда двигать нечего, он не работает вовсе.
+    """
 
     def __init__(self):
         super().__init__()
@@ -38,29 +96,80 @@ class Script(QWidget):
         self.speed = PROMPTER_SPEED[0]
         self.paused = False
         self.masked = False
+        self.lite = False        # экономия: кадров меньше
+        self.by_phrases = False
         self.offset = 0.0
+        self.index = 0           # номер фразы
         self.text = ""
+        self._phrases: list[tuple[int, str]] = []
+        self._left = 0.0         # сколько ещё показывать фразу
         self._quiet = False      # подсказка вместо ответа: её не прокручиваем
         self._layout = QTextLayout()
         self._line = 1.0         # высота строки
         self._words = 1.0        # слов в строке в среднем
         self._resume = 0.0
         self._last = 0.0
-        self._timer = QTimer(self, interval=16)
-        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._drawn = 0          # на сколько точек экрана сдвинут нарисованный текст
+        self._timer = QTimer(self, singleShot=True)
         self._timer.timeout.connect(self._tick)
+        self.set_lite(False)
+
+    def set_lite(self, lite: bool) -> None:
+        self.lite = lite
+        self._timer.setTimerType(Qt.TimerType.CoarseTimer if lite else Qt.TimerType.PreciseTimer)
+
+    def set_mode(self, by_phrases: bool) -> None:
+        """Меняет способ показа. Место чтения остаётся примерно тем же."""
+        if by_phrases == self.by_phrases:
+            return
+        self._stop()
+        word = self._word()
+        self.by_phrases = by_phrases
+        self._phrases = phrases(self.text) if by_phrases else []
+        self._find(word)
+        self._arrange()
+        if not by_phrases:
+            self.offset = min(self._end(), int(word / self._words) * self._line)
+            self._resume = time.monotonic() + HOLD
+        self.update()
+        self.sync()
 
     def set_text(self, text: str, quiet: bool = False, restart: bool = False) -> None:
-        if restart or quiet or self._quiet:
-            self.offset = 0.0
-            self._resume = time.monotonic() + HOLD
-        elif text == self.text:
+        restart = restart or quiet or self._quiet
+        if not restart and text == self.text:
             return
+        word, shown = self._word(), self._phrase()
+        if restart:
+            self._stop()
+            self.offset, word = 0.0, 0
+            self._resume = time.monotonic() + HOLD
         self.text, self._quiet = text, quiet
+        if self.by_phrases:
+            self._phrases = phrases(text)
+            self._find(word, restart or not shown)
+            if not restart and self._phrase() != shown:  # последняя фраза дописалась
+                self._stop()
+                self._left = self._duration()
         self._arrange()
 
+    def set_speed(self, speed: int) -> None:
+        self._stop()
+        self._left *= self.speed / speed
+        self.speed = speed
+        self.sync()
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+        self.sync()
+
     def rewind(self, lines: int) -> None:
-        """Сдвигает текст на строку назад или вперёд."""
+        """Сдвигает текст на строку или фразу назад или вперёд."""
+        self._stop()
+        if self.by_phrases:
+            self.index = max(0, min(len(self._phrases) - 1, self.index + lines))
+            self._left = self._duration()
+            self._arrange()
+            return
         row = round(self.offset / self._line) + lines
         self.offset = max(0.0, min(self._end(), row * self._line))
         self._resume = time.monotonic() + HOLD
@@ -68,15 +177,57 @@ class Script(QWidget):
         self.sync()
 
     def sync(self) -> None:
-        """Таймер работает, только когда есть что прокручивать."""
-        moving = (
-            self.isVisible() and not self.paused and not self._quiet and self.offset < self._end()
-        )
-        if moving and not self._timer.isActive():
+        """Таймер работает, только когда есть что двигать."""
+        if self.by_phrases:
+            more = self.index < len(self._phrases) - 1
+        else:
+            more = self.offset < self._end()
+        if not (self.isVisible() and not self.paused and not self._quiet and more):
+            self._stop()
+        elif not self._timer.isActive():
             self._last = time.monotonic()
-            self._timer.start()
-        elif not moving:
+            self._timer.start(self._delay())
+
+    def _stop(self) -> None:
+        if self._timer.isActive():
             self._timer.stop()
+            self._left = max(0.0, self._left - (time.monotonic() - self._last))
+
+    def _delay(self) -> int:
+        """Миллисекунд до следующего изменения на экране."""
+        if self.by_phrases:
+            return max(1, round(self._left * 1000))
+        wait = self._resume - time.monotonic()
+        if wait > 0:
+            return round(wait * 1000) + 1
+        points = self._pace() * self.devicePixelRatioF()
+        return max(LITE_FRAME if self.lite else FRAME, min(100, int(1000 / points)))
+
+    def _pace(self) -> float:
+        """Скорость прокрутки, точек в секунду."""
+        return self.speed / 60 / self._words * self._line
+
+    def _phrase(self) -> str:
+        return self._phrases[self.index][1] if self.index < len(self._phrases) else ""
+
+    def _duration(self) -> float:
+        """Секунд на фразу: длинные слова и конец предложения держатся дольше."""
+        phrase = self._phrase()
+        if not phrase:
+            return 0.0
+        beats = sum(0.5 + min(len(word), 18) / 12 for word in phrase.split())
+        return max(0.35, (beats + (0.5 if phrase[-1] in SENTENCE_END else 0)) * 60 / self.speed)
+
+    def _word(self) -> int:
+        """Номер слова, на котором сейчас чтение."""
+        if self.by_phrases:
+            return self._phrases[self.index][0] if self.index < len(self._phrases) else 0
+        return round(self.offset / self._line * self._words)
+
+    def _find(self, word: int, fresh: bool = True) -> None:
+        self.index = max(0, sum(start <= word for start, _ in self._phrases) - 1)
+        if fresh:
+            self._left = self._duration() + PHRASE_HOLD
 
     def _end(self) -> float:
         return max(0.0, self._layout.lineCount() * self._line - self._rows() * self._line)
@@ -84,35 +235,53 @@ class Script(QWidget):
     def _rows(self) -> int:
         return 2 if self.height() >= TWO_LINES_FROM - 2 else 1
 
-    def _arrange(self) -> None:
-        self._line = max(12.0, (self.height() - 8) / self._rows())
+    def _lay_out(self, text: str, pixels: int) -> bool:
+        """Раскладывает текст по строкам. False — какое-то слово шире колонки."""
         font = QFont()
         font.setFamilies(theme.SANS)
-        font.setPixelSize(max(10, int(self._line * 0.72)))
+        font.setPixelSize(pixels)
         font.setWeight(QFont.Weight.Medium)
         option = QTextOption(Qt.AlignmentFlag.AlignHCenter)
-        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self._layout = QTextLayout(self.text.replace("\n", "\u2028"), font)
+        option.setWrapMode(QTextOption.WrapMode.WordWrap)
+        self._layout = QTextLayout(breakable(text).replace("\n", "\u2028"), font)
         self._layout.setTextOption(option)
         self._layout.beginLayout()
-        row = 0
+        row, fits, width = 0, True, max(50, self.width())
         while (line := self._layout.createLine()).isValid():
-            line.setLineWidth(max(50, self.width()))
+            line.setLineWidth(width)
             line.setPosition(QPointF(0, row * self._line + (self._line - line.height()) / 2))
+            fits = fits and line.naturalTextWidth() <= width
             row += 1
         self._layout.endLayout()
-        self._words = max(1.0, len(self.text.split()) / max(1, row))
-        self.offset = min(self.offset, self._end())
+        return fits
+
+    def _arrange(self) -> None:
+        self._line = max(12.0, (self.height() - 8) / self._rows())
+        size = max(10, int(self._line * 0.72))
+        if self.by_phrases and not self._quiet:
+            for share in (1, 0.9, 0.8, 0.7, 0.6, 0.5):  # фраза видна целиком
+                fits = self._lay_out(self._phrase(), max(10, int(size * share)))
+                if fits and self._layout.lineCount() <= self._rows():
+                    break
+        else:
+            self._lay_out(self.text, size)
+            self._words = max(1.0, len(self.text.split()) / max(1, self._layout.lineCount()))
+            self.offset = min(self.offset, self._end())
         self.update()
         self.sync()
 
     def _tick(self) -> None:
         now = time.monotonic()
-        passed, self._last = min(0.25, now - self._last), now
-        if now < self._resume:
+        if self.by_phrases:
+            self.index += 1
+            self._left = self._duration()
+            self._arrange()
             return
-        self.offset = min(self._end(), self.offset + passed * self.speed / 60 / self._words * self._line)
-        self.update()
+        passed, self._last = min(0.25, now - max(self._last, self._resume)), now
+        if passed > 0:
+            self.offset = min(self._end(), self.offset + passed * self._pace())
+            if round(self.offset * self.devicePixelRatioF()) != self._drawn:
+                self.update()
         self.sync()
 
     def paintEvent(self, _event):
@@ -127,14 +296,33 @@ class Script(QWidget):
         fade = QLinearGradient(0, 0, 0, self.height())
         for place, tone in ((0, clear), (0.09, color), (0.91, color), (1, clear)):
             fade.setColorAt(place, tone)
-        painter.setPen(QPen(QBrush(fade), 1))
+        brush = QBrush(fade)
         ratio = self.devicePixelRatioF()
-        rows = self._rows() * self._line
-        top = round(((self.height() - rows) / 2 - self.offset) * ratio) / ratio
-        for number in range(self._layout.lineCount()):
+        phrase = self.by_phrases and not self._quiet
+        count, offset = self._layout.lineCount(), 0.0 if phrase else self.offset
+        self._drawn = round(offset * ratio)
+        rows = (count if phrase else self._rows()) * self._line
+        top = round(((self.height() - rows) / 2 - offset) * ratio) / ratio
+        first = max(0, int(-top / self._line))
+        for number in range(first, min(count, first + self._rows() + 2)):
             line = self._layout.lineAt(number)
-            if -self._line < top + line.y() < self.height():
+            painter.setPen(QPen(brush, 1))
+            wide = line.naturalTextWidth()
+            if wide <= self.width():
                 line.draw(painter, QPointF(0, top))
+                continue
+            # Слово шире колонки: ужимаем только эту строку.
+            box, share = line.naturalTextRect(), self.width() / wide
+            move = QTransform.fromTranslate(self.width() / 2, top + box.center().y())
+            move.scale(share, share)
+            move.translate(-box.center().x(), -box.center().y())
+            fitted = QBrush(fade)
+            fitted.setTransform(move.inverted()[0])
+            painter.save()
+            painter.setTransform(move, True)
+            painter.setPen(QPen(fitted, 1))
+            line.draw(painter, QPointF(0, 0))
+            painter.restore()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -146,7 +334,7 @@ class Script(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        self._timer.stop()
+        self._stop()
 
 
 class Prompter(QWidget):
@@ -154,6 +342,7 @@ class Prompter(QWidget):
 
     close_requested = pyqtSignal()
     voice_requested = pyqtSignal()
+    mode_requested = pyqtSignal()
 
     def __init__(self, speed: int):
         super().__init__()
@@ -162,10 +351,20 @@ class Prompter(QWidget):
         self._default = 0
         self._turn = None
         self._label = ""
+        self._voice = False
         row = QHBoxLayout(self)
         # Слева отступ такой же, как место под кнопки справа: строка ровно под камерой.
-        row.setContentsMargins(SIDE + 18, 0, 8, 0)
+        row.setContentsMargins(8, 0, 8, 0)
         row.setSpacing(10)
+        self.narrow = False    # текст узкой колонкой, подложка только под ним
+        self._hovered = False
+        left = QWidget()
+        left.setFixedWidth(SIDE)
+        self.mode = tool(self.mode_requested.emit)
+        self.mode.setIconSize(QSize(16, 16))
+        QHBoxLayout(left).addWidget(self.mode, 0, Qt.AlignmentFlag.AlignLeft)
+        left.layout().setContentsMargins(0, 0, 0, 0)
+        row.addWidget(left)
         self.script = Script()
         row.addWidget(self.script, 1)
         side = QVBoxLayout()
@@ -189,12 +388,60 @@ class Prompter(QWidget):
         row.addLayout(side)
         self._notice = QTimer(self, singleShot=True, interval=1500)
         self._notice.timeout.connect(self._show_label)
+        for part in (self.mode, self.pause, self.back, self.label):
+            policy = part.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)  # кнопки прячутся, а текст не сдвигается
+            part.setSizePolicy(policy)
         self.set_default_speed(speed)
 
     def set_default_speed(self, speed: int) -> None:
         """Скорость из настроек. Колесо меняет её только до следующей правки там."""
         if speed != self._default:
-            self._default = self.script.speed = speed
+            self._default = speed
+            self.script.set_speed(speed)
+
+    def configure(self, ui: dict) -> None:
+        self.narrow = bool(ui["prompter_column"])
+        self.script.set_lite(ui["low_end"])
+        self.script.set_mode(ui["prompter_mode"] == "phrases")
+        self.set_default_speed(ui["prompter_speed"])
+        self.reveal()
+
+    def set_voice(self, active: bool) -> None:
+        self.mic.setVisible(active)
+        self._voice = active
+        self.reveal()
+
+    @property
+    def bare(self) -> bool:
+        """Видна только колонка текста: кнопки появляются под мышью и на паузе."""
+        return self.narrow and not (
+            self._hovered or self.script.paused or self._voice or self._notice.isActive()
+        )
+
+    def reveal(self) -> None:
+        for part in (self.mode, self.pause, self.back, self.label):
+            part.setVisible(not self.bare)
+        if self.window() is not self:
+            self.window().update()
+
+    def backing(self) -> QRectF:
+        """Место подложки под текстом, с запасом на мягкие края."""
+        return QRectF(self.script.geometry()).adjusted(-SOFT, 0, SOFT, 0)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.reveal()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.reveal()
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self._hovered = False
+        super().hideEvent(event)
 
     def look(self, masked: bool, idle: str) -> None:
         self.script.masked = masked
@@ -206,16 +453,20 @@ class Prompter(QWidget):
     def _paint_pause(self) -> None:
         paused = self.script.paused
         self.pause.setIcon(theme.icon("play" if paused else "pause", self._idle))
+        phrases_on = self.script.by_phrases
+        self.mode.setIcon(theme.icon("scroll" if phrases_on else "phrases", self._idle))
+        self.mode.setToolTip(t("Показывать прокруткой") if phrases_on else t("Показывать фразами"))
         self.pause.setToolTip(t("Продолжить (пробел)") if paused else t("Пауза (пробел)"))
 
     def show_turn(self, turn) -> None:
         """Показывает ответ. Пока это тот же вопрос, место чтения сохраняется."""
         fresh, self._turn = turn is not self._turn, turn
         if turn.answer or turn.error:
-            text = plain(turn.answer, self.renderer) if turn.answer else turn.error
+            answer = without_numbers(turn.answer) if turn.sources else turn.answer
+            text = plain(answer, self.renderer) if answer else turn.error
             self.script.set_text(text, restart=fresh)
         else:
-            self.script.set_text(t("Думаю…"), quiet=True)
+            self.script.set_text(turn.stage or t("Думаю…"), quiet=True)
 
     def show_note(self, text: str) -> None:
         self._turn = None
@@ -229,9 +480,11 @@ class Prompter(QWidget):
     def notice(self, text: str) -> None:
         self._put(text)
         self._notice.start()
+        self.reveal()
 
     def _show_label(self) -> None:
         self._put(self._label)
+        self.reveal()
 
     def _put(self, text: str) -> None:
         self.label.setToolTip(text)
@@ -240,16 +493,16 @@ class Prompter(QWidget):
         )
 
     def toggle_pause(self) -> None:
-        self.script.paused = not self.script.paused
+        self.script.set_paused(not self.script.paused)
         self._paint_pause()
-        self.script.sync()
+        self.reveal()
 
     def change_speed(self, steps: int) -> None:
         self.set_speed(self.script.speed + steps * STEP)
 
     def set_speed(self, speed: int) -> None:
         low, high = PROMPTER_SPEED
-        self.script.speed = max(low, min(high, speed))
+        self.script.set_speed(max(low, min(high, speed)))
         self.notice(t("{0} слов/мин", self.script.speed))
 
     def wheelEvent(self, event):

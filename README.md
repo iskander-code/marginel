@@ -29,8 +29,10 @@ Most of the wait is the model thinking. By default Marginel asks it to think as 
 
 ## Features
 
-- **Teleprompter.** The window folds into a narrow strip at the top of the screen, under the camera, and the answer scrolls by itself. The mouse wheel changes the speed; click the strip and press Space to pause. The usual speed and the strip size are in Settings.
-- **Voice control.** Say “Computer”, then a command: “look at the screen”, “open the teleprompter”, “faster”, “speed 150”, “next answer”, “copy the code”. Any other words become a question. Commands work in English, Russian and Kazakh; the full list is in Help, and the call word can be changed in Settings. It needs a speech model from the Audio section. While voice control is on, microphone phrases are sent to speech recognition and use up its limit. Speech not addressed to the app is not saved, unless the microphone is selected in Audio.
+- **Teleprompter.** The window folds into a narrow strip at the top of the screen, under the camera, and the answer scrolls by itself. The mouse wheel changes the speed; click the strip and press Space to pause. The usual speed and the strip size are in Settings. To keep your eyes near the camera, Settings also has a narrow text column (about 3 words per line), short phrases of 2–4 words that replace each other in one place, large letters and a gap from the top of the screen.
+- **Voice control.** Say “alright” and, without a pause, a command: “Alright, look at the screen”, “open the teleprompter”, “faster”, “speed 150”, “next answer”, “copy the code”. Any other words become a question. Commands work in English, Russian and Kazakh; the full list is in Help, and the call word can be changed in Settings. It works only at the start of a phrase and does nothing on its own; if it comes up often in your conversations, choose a rarer one. It needs a speech model from the Audio section. While voice control is on, microphone phrases are sent to speech recognition and use up its limit. Speech not addressed to the app is not saved, unless the microphone is selected in Audio.
+- **Web search.** The globe button turns it on: Marginel searches DuckDuckGo (no key needed) or Tavily (your key) before answering, and shows up to three sources under the answer. When it is off, nothing is searched, unless you ask by voice: “Alright, search …”. Links in a question or in copied text are opened and read even when search is off; you can turn this off in Settings. Pages that need a sign-in or are built entirely by scripts cannot be read.
+- **Saving resources.** For a slow laptop or battery power, turn on “Save resources” in Settings → Window: no animations, the teleprompter refreshes less often, screenshots are smaller.
 - **Model routing.** A fast model answers text and speech; a smart one answers screenshots and the questions that follow them. The star button switches to the smart model by hand. Screenshots are never sent to the fast model. Turn it on in **Settings** → **Model routing**; when it is off, one model does everything.
 - **Fallback models.** On a rate limit (429), a timeout or another failure, the same question goes to the next model. The failed one rests for about a minute, or for as long as the server asked.
 - **Several screenshots.** Up to three in one question. They stay in the conversation, so you can ask follow-up questions.
@@ -51,6 +53,7 @@ Most of the wait is the model thinking. By default Marginel asks it to think as 
 | Ctrl+Shift+L | Listen to audio |
 | Ctrl+Alt+M | Voice control |
 | Ctrl+Alt+D | Done speaking: carry out what was said without waiting for a pause |
+| Ctrl+Alt+G | Turn web search on or off |
 | Ctrl+Shift+C | Click-through |
 | Ctrl+Alt+Enter | Window size |
 | Ctrl+Shift+T | Teleprompter: a strip at the top of the screen |
@@ -77,6 +80,7 @@ While Marginel is running, these key combinations do not reach other programs. Y
 ## Your data
 
 - Questions, screenshots, phrases from the conversation and fragments of materials go to the provider you chose. If it does not answer, the fallback one receives the same. With cloud speech recognition, audio is sent too. The session summary is one more request.
+- When web search is on, the text of your question, and the phrase heard if audio is on, goes to the search engine you chose: DuckDuckGo or Tavily. When a link is read, its site sees your IP address, and the page text goes to the model's provider. Screenshots and materials are not sent to the search engine.
 - Questions, answers and transcripts are stored as plain text on your computer, in the folders listed under Installation. Screenshots and audio are not saved. Turning history off in Settings also turns off the .md files. Clearing the conversation removes it from the screen but not from these folders; deleting on the History screen does not touch the .md files.
 - In many countries, recording and transcribing other people requires their consent, and assistants like this are often forbidden in exams and interviews. Following the rules is up to you.
 

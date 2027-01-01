@@ -36,8 +36,13 @@ class HoverButton(QAbstractButton):
         self.hover = value
         self.update()
 
+    animated = True  # режим экономии выключает плавность у всех кнопок сразу
+
     def _fade_to(self, value: float) -> None:
         self._fade.stop()
+        if not self.animated:
+            self._on_fade(value)
+            return
         self._fade.setStartValue(self.hover)
         self._fade.setEndValue(value)
         self._fade.start()

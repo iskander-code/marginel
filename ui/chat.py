@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.i18n import t
+from core.web_search import used
 from ui import theme
 from ui.markdown import MarkdownRenderer, code_blocks
 
@@ -26,6 +27,10 @@ def open_link(url: QUrl) -> None:
     """Ссылки пишет модель, поэтому открываем только обычные веб-адреса."""
     if url.scheme() in ("http", "https"):
         QDesktopServices.openUrl(url)
+
+
+def short_site(name: str) -> str:
+    return name if len(name) <= 30 else f"{name[:29]}…"
 
 
 def tool(slot, tip: str = "", text: str = "") -> QToolButton:
@@ -140,6 +145,12 @@ class TurnView(QWidget):
         self.view = AnswerView()
         self.view.copy_requested.connect(self._copy_block)
         root.addWidget(self.view)
+        self.sources = QLabel(objectName="sources", wordWrap=True)
+        self.sources.setTextFormat(Qt.TextFormat.RichText)
+        self.sources.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.sources.linkActivated.connect(lambda link: open_link(QUrl(link)))
+        self.sources.linkHovered.connect(self.sources.setToolTip)
+        root.addWidget(self.sources)
         self._foot = QWidget()
         foot = QHBoxLayout(self._foot)
         foot.setContentsMargins(0, 0, 0, 0)
@@ -170,13 +181,23 @@ class TurnView(QWidget):
         turn, masked = self.turn, self._renderer.masked
         html = self._renderer.render(turn.answer)
         if self.busy and not turn.answer:
-            html = f'<p style="color: {theme.COLOR["text-muted"]};">{t("Думаю…")}</p>'
+            html = f'<p style="color: {theme.COLOR["text-muted"]};">{escape(turn.stage or t("Думаю…"))}</p>'
         if turn.error:
             color = theme.COLOR["masked-text" if masked else "danger"]
             message = escape(turn.error).replace("\n", "<br>")
             html += f'<p style="color: {color};">{message}</p>'
         self.view.setHtml(html)
         self.view.setVisible(bool(html))
+        links = [] if self.busy or not turn.answer else used(turn.answer, turn.sources)
+        color = theme.COLOR["masked-text" if masked else "accent"]
+        parts = [
+            f'[{number}]&nbsp;<a href="{escape(source.url)}" style="color: {color};">'
+            f"{escape(short_site(source.site))}</a>" for number, source in links
+        ]
+        if turn.problem and not self.busy:
+            parts.append(escape(turn.problem))
+        self.sources.setText(" &nbsp;·&nbsp; ".join(parts))
+        self.sources.setVisible(bool(parts))
         self._tag.setText(t(turn.kind))
         self._tag.setVisible(turn.kind != "Вопрос")
         self._copy.setVisible(bool(turn.answer))
@@ -199,6 +220,8 @@ class TurnView(QWidget):
         self._width = width
         self.setFixedWidth(width)
         self.view.fit(width)
+        self.sources.ensurePolished()
+        self.sources.setFixedSize(width, self.sources.heightForWidth(width))
         most = int(width * 0.85)
         frame = 28  # поля пузыря из таблицы стилей
         self.question.ensurePolished()

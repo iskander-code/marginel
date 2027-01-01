@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, copy_metadata
+from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo,
 )
@@ -18,6 +18,7 @@ for package in ("winrt", "pyaudiowpatch"):
     datas += found[0]
     binaries += found[1]
     hidden += found[2]
+hidden += collect_submodules("ddgs.engines")  # поисковики библиотека находит сама, по файлам
 # Лицензии библиотек должны ехать вместе с программой.
 for line in (ROOT / "requirements.txt").read_text("utf-8").splitlines():
     if line and not line.startswith("#"):
@@ -39,7 +40,8 @@ a = Analysis(
     datas=datas,
     binaries=binaries,
     hiddenimports=hidden,
-    excludes=["tkinter", "faster_whisper", "unittest", "pydoc", "PyQt6.QtNetwork", "PyQt6.QtPdf"],
+    excludes=["tkinter", "faster_whisper", "unittest", "pydoc", "PyQt6.QtNetwork", "PyQt6.QtPdf",
+              "ddgs.api_server", "ddgs.cli"],
 )
 # Не нужны: программный OpenGL, переводы Qt и модули, которые программа не загружает.
 UNUSED = ("opengl32sw", "Qt6Pdf", "Qt6Network", "Qt6Qml", "Qt6Quick", "/translations/", "qpdf")

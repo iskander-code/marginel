@@ -54,6 +54,7 @@ def overlay_qss(masked: bool, size: int) -> str:
                selection-background-color: {c["selection"]}; }}
     #tag, #info {{ color: {muted}; font-size: 11px; }}
     #info {{ padding-left: 4px; }}
+    #sources {{ color: {muted}; font-size: 12px; }}
     #chatNote {{ color: {muted if masked else c["danger"]}; font-size: {size}pt; }}
     #welcome {{ color: {text}; font-size: {size + 9}pt; font-weight: 600; }}
     #composer {{ background: {field}; border: 1px solid {line}; border-radius: 14px; }}
@@ -265,6 +266,16 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
         p.drawRoundedRect(QRectF(2.5, 3, 11, 4.5), 1.5, 1.5)
         lines((5, 10.3), (11, 10.3))
         lines((6.5, 13), (9.5, 13))
+    elif name == "phrases":  # короткая фраза между двумя границами
+        lines((3, 4), (3, 12))
+        lines((13, 4), (13, 12))
+        lines((6, 8), (10, 8))
+    elif name == "scroll":  # строки, которые едут вверх
+        lines((3, 4.5), (8.5, 4.5))
+        lines((3, 8), (8.5, 8))
+        lines((3, 11.5), (8.5, 11.5))
+        lines((12, 12), (12, 4.5))
+        lines((10.3, 6.2), (12, 4.5), (13.7, 6.2))
     elif name == "pause":
         lines((6, 4), (6, 12))
         lines((10, 4), (10, 12))
@@ -273,6 +284,10 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
     elif name == "star":
         lines((8, 2.5), (9.6, 6.2), (13.6, 6.6), (10.6, 9.2), (11.5, 13.1), (8, 11),
               (4.5, 13.1), (5.4, 9.2), (2.4, 6.6), (6.4, 6.2), (8, 2.5))
+    elif name == "globe":
+        p.drawEllipse(QRectF(2.5, 2.5, 11, 11))
+        p.drawEllipse(QRectF(5.6, 2.5, 4.8, 11))
+        lines((2.8, 8), (13.2, 8))
     elif name == "mic":
         p.drawRoundedRect(QRectF(6, 2.2, 4, 7), 2, 2)
         p.drawArc(QRectF(3.8, 3.6, 8.4, 8), 180 * 16, 180 * 16)

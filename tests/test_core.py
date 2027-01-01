@@ -16,12 +16,11 @@ from unittest import mock
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
 
 import fake_server as fake
+import numpy as np
 from PyQt6.QtCore import QCoreApplication
 
-from core import history, i18n, knowledge, llm_client, updates
-import numpy as np
-
-from core import voice
+from core import history, i18n, knowledge, llm_client, updates, voice
+from core import web_search as web
 from core.audio_listener import PhraseDetector
 from core.config import BASE_PROMPT, DEFAULTS, THINKING, Config
 from core.hotkeys import HotkeyManager
@@ -146,21 +145,48 @@ class ConfigTest(Files):
 
 
 class VoiceTest(unittest.TestCase):
+    def setUp(self):
+        i18n.use("ru")
+
     def test_commands_and_questions(self):
         for text, action in (
-            ("Компьютер, сними экран.", "screenshot"), ("Эй, компьютер, выключи суфлёр", "prompter_off"),
-            ("Computer, next answer", "next"), ("Компьютер, экранды қара", "screenshot"),
-            ("Компьютера быстрей", "faster"), ("Компьютер, скорость 180", "speed"),
-            ("Компьютер.", "call"), ("Компьютер, следующий вопрос: что такое BFS?", "ask"),
-            ("Компьютер, сотри всё", "wipe"), ("Компьютер, сотри все это", "ask"),
+            ("Хорошо, сними экран.", "screenshot"), ("хорошо — выключи суфлёр", "prompter_off"),
+            ("Хорошо. Next answer", "next"), ("Хорошо, экранды қара", "screenshot"),
+            ("Хорошо быстрей", "faster"), ("Хорошо, скорость 180", "speed"),
+            ("Хорошо, следующий вопрос: что такое BFS?", "ask"), ("Хорошо, включи поиск", "web_on"),
+            ("Хорошо, сотри всё", "wipe"), ("Хорошо, сотри все это", "ask"),
         ):
             self.assertEqual(voice.parse(text, "").action, action, text)
-        for text in ("Мой компьютер завис", "Компьютерная игра", "Сними экран", "Дальше", "", "..."):
-            self.assertIsNone(voice.parse(text, ""), text)
+        self.assertEqual(voice.parse("Хорошо — что такое BFS?", "").text, "Что такое BFS?")
         self.assertEqual(voice.parse("дальше", "", called=True).action, "scroll_down")
-        self.assertEqual(voice.parse("Компьютер, что такое BFS?", "").text, "Что такое BFS?")
+
+    def test_ordinary_talk_is_ignored(self):
+        for text in (
+            "Хорошо", "Хорошо.", "хорошо…", "Это хорошо, сними экран", "Ну хорошо, сними экран",
+            "Сними экран, хорошо", "Хороший вопрос", "Хорошо, спасибо", "Хорошо, я понял",
+            "Хорошо, погугли", "Сними экран", "", "...",
+        ):
+            self.assertIsNone(voice.parse(text, ""), text)
+
+    def test_search_request(self):
+        for text, query in (
+            ("Хорошо, погугли курс тенге.", "курс тенге"), ("Хорошо, найди в сети C++ 26", "C++ 26"),
+            ("Хорошо, search for Python", "Python"), ("Хорошо, ауа райын ізде", "ауа райын"),
+            ("Хорошо, ізде: Абай Құнанбаев", "Абай Құнанбаев"),
+        ):
+            heard = voice.parse(text, "")
+            self.assertEqual((heard.action, heard.text), ("search", query))
+
+    def test_call_word(self):
+        self.addCleanup(i18n.use, "ru")
+        for language, text in (("en", "Alright, faster"), ("en", "All right, faster"), ("kk", "Жарайды, faster")):
+            i18n.use(language)
+            self.assertEqual(voice.parse(text, "").action, "faster", text)
+            self.assertIsNone(voice.parse("Хорошо, faster", ""))
+        i18n.use("ru")
+        self.assertEqual(voice.parse("Компьютера, пауза", "Компьютер").action, "stop")
         self.assertEqual(voice.parse("Мой друг, пауза", "мой друг").action, "stop")
-        self.assertIsNone(voice.parse("Компьютер, пауза", "Джарвис"))
+        self.assertIsNone(voice.parse("Хорошо, пауза", "Джарвис"))
 
     def test_every_phrase_leads_to_its_own_command(self):
         seen = {}
@@ -168,8 +194,122 @@ class VoiceTest(unittest.TestCase):
             self.assertEqual(set(languages), {"ru", "kk", "en"}, action)
             for phrase in (p for phrases in languages.values() for p in phrases):
                 self.assertEqual(seen.setdefault(phrase, action), action, phrase)
-                self.assertEqual(voice.parse(f"Компьютер, {phrase}", "").action, action, phrase)
+                self.assertEqual(voice.parse(f"Хорошо, {phrase}", "").action, action, phrase)
 
+
+class PhrasesTest(unittest.TestCase):
+    def test_split(self):
+        from ui.prompter import breakable, phrases
+
+        text = "Индекс ускоряет поиск, но замедляет запись в таблицу. Да.\n1. Первый пункт списка из слов"
+        found = phrases(text)
+        self.assertEqual(" ".join(part for _, part in found).split(), text.split())
+        words = text.split()
+        for start, part in found:
+            self.assertEqual(words[start:start + len(part.split())], part.split())
+            self.assertLessEqual(len(part.split()), 4)
+        self.assertEqual(found[0][1], "Индекс ускоряет поиск,")
+        self.assertFalse(any(part.endswith(" в") for _, part in found))
+        self.assertIn("1. Первый", found[-2][1])
+        self.assertGreater(len(found[-1][1].split()), 1)
+        self.assertEqual(phrases(""), [])
+        self.assertEqual(breakable("обычный текст"), "обычный текст")
+        self.assertEqual(breakable("a" * 60).split("\u200b"), ["a" * 24, "a" * 24, "a" * 12])
+
+
+PAGE = """<html><head><title> Заметка </title><script>var bad=1</script></head><body>
+<nav>Меню сайта</nav><ul><li><a href=/1>Раздел один</a><li><a href=/2>Раздел два</a>
+<li><a href=/3>Раздел три</a><li><a href=/4>Раздел четыре</a></ul>
+<h1>Индексы</h1><p>Индекс ускоряет <b>поиск</b>.</p><p>""" + "Длинный текст. " * 30 + """</p>
+<footer>Подвал</footer></body></html>"""
+
+
+class WebTest(unittest.TestCase):
+    def setUp(self):
+        for name in ("_check_address", "TAVILY_URL", "DEADLINE", "search", "read_page"):
+            self.addCleanup(setattr, web, name, getattr(web, name))
+        self.site = fake.URL.removesuffix("/v1")
+
+    def test_links(self):
+        text = "Сравни https://ru.wikipedia.org/wiki/Python_(язык), и (https://a.com/x?y=1)."
+        self.assertEqual(
+            web.find_links(text), ["https://ru.wikipedia.org/wiki/Python_(язык)", "https://a.com/x?y=1"]
+        )
+        self.assertEqual(web.find_links("xmlns=http://www.w3.org/2000/svg " + "код " * 400), [])
+        self.assertEqual(web.find_links("без ссылок, ftp://a.com"), [])
+
+    def test_page_text(self):
+        title, text = web.extract(PAGE.encode())
+        self.assertEqual(title, "Заметка")
+        self.assertIn("Индекс ускоряет поиск.", text)
+        for noise in ("bad", "Меню", "Раздел", "Подвал"):
+            self.assertNotIn(noise, text)
+
+    def test_reading(self):
+        with self.assertRaisesRegex(web.WebError, "внутри вашей сети"):
+            web.read_page(f"{self.site}/page")
+        with self.assertRaisesRegex(web.WebError, "внутри вашей сети"):
+            web.read_page("http://[::1]/")
+        real = web._check_address
+        web._check_address = lambda url: None
+        self.assertEqual(web.read_page(f"{self.site}/page").title, "Заметка")
+        self.assertEqual(web.read_page(f"{self.site}/moved").url, f"{self.site}/moved")
+        long = web.read_page(f"{self.site}/long").text
+        self.assertLess(len(long), web.PAGE_CHARS + 10)
+        for path, error in (("picture", "не текстовая"), ("missing", "404"), ("loop", "переадресаций")):
+            with self.assertRaisesRegex(web.WebError, error):
+                web.read_page(f"{self.site}/{path}")
+        # Чужой сайт не должен увести программу на адрес внутри сети.
+        web._check_address = lambda url: None if url.endswith("/moved") else real(url)
+        with self.assertRaisesRegex(web.WebError, "внутри вашей сети"):
+            web.read_page(f"{self.site}/moved")
+
+    def test_tavily(self):
+        web.TAVILY_URL = f"{self.site}/tavily"
+        found = web.search("что  нового", 3, "tavily", "good")
+        self.assertEqual([s.site for s in found], ["a.com", "b.org", "c.net"])
+        for key, error in (("", "не указан"), ("bad", "не принят"), ("limit", "лимит"), ("ключ", "не принят")):
+            with self.assertRaisesRegex(web.WebError, error):
+                web.search("что", 3, "tavily", key)
+
+    def test_used_sources(self):
+        sources = [web.Source(f"T{n}", f"https://s{n}.com", "") for n in range(1, 6)]
+        numbers = lambda answer: [n for n, _ in web.used(answer, sources)]
+        self.assertEqual(numbers("Да [4], а ещё [2, 9] и [4]."), [2, 4])
+        self.assertEqual(numbers("Без ссылок, `a[5]`"), [1, 2, 3])
+        self.assertEqual(web.used("Да [1]", []), [])
+        self.assertEqual(web.without_numbers("Да [4], точно [1, 2]."), "Да, точно.")
+
+    def look_up(self, query, links):
+        got = []
+        lookup = web.WebLookup(query, links, DEFAULTS["web"])
+        lookup.done.connect(lambda *result: got.append(result))
+        lookup.start()
+        end = time.monotonic() + 5
+        while not got and time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(lookup.wait(3000))
+        return got[0]
+
+    def test_lookup_never_fails_or_hangs(self):
+        def broken(*_args):
+            raise web.WebError("нет соединения")
+
+        def crash(*_args):
+            raise ZeroDivisionError
+
+        page = web.Source("Страница", "https://a.com", "текст")
+        web.search, web.read_page = broken, lambda link: page
+        sources, failed, problem = self.look_up("что", ["https://a.com"])
+        self.assertEqual((sources, failed), ([page], []))
+        self.assertIn("без поиска: нет соединения", problem)
+        web.read_page = crash
+        self.assertEqual(self.look_up("", ["https://a.com"])[:2], ([], ["https://a.com"]))
+        web.DEADLINE, web.search = 0.3, lambda *_args: time.sleep(3)
+        started = time.monotonic()
+        self.assertIn("вовремя", self.look_up("что", [])[2])
+        self.assertLess(time.monotonic() - started, 1.5)
 
 class LLMTest(unittest.TestCase):
     def setUp(self):
@@ -266,6 +406,13 @@ class PhraseTest(unittest.TestCase):
         ready = self.play(PhraseDetector(0.008, 0.5, 18, adaptive=True), *parts)
         self.assertEqual(len(ready), 1)
         self.assertLess(ready[0], 4.1)  # речь кончилась на 3,4–3,5 с
+
+    def test_long_speech_is_marked_as_continued(self):
+        detector, tails = PhraseDetector(0.008, 0.5, 2, adaptive=False), []
+        for level, seconds in ((0.1, 2), (0.1, 1), (0.001, 1), (0.1, 1), (0.001, 1)):
+            tails += [detector.tail for _ in self.play(detector, (level, seconds))]
+        # Вторая фраза продолжает первую, третья началась после тишины.
+        self.assertEqual(tails, [False, True, False])
 
     def test_quiet_room_and_finish(self):
         detector = PhraseDetector(0.008, 0.5, 18, adaptive=True)

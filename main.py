@@ -35,16 +35,20 @@ from core.knowledge import KnowledgeBase
 from core.knowledge import load as load_document
 from core.llm_client import LLMClient, describe_error, fetch_models, has_image, short_name
 from ui import theme
+from core.web_search import PROVIDERS, Source, WebLookup, context, find_links, used
 from ui.launcher import Launcher
 from ui.overlay import Overlay
 
 log = logging.getLogger("overlay")
 DIALOG_MESSAGES = 8
 MAX_SHOTS = 3
-CALL_SECONDS = 8.0  # сколько ждать команду после одного обращения
+OLD_SHOT = "[более ранний снимок экрана]"
+LITE_SIDE, LITE_QUALITY = 1440, 72  # снимок в режиме экономии
+CALL_SECONDS = 8.0  # сколько ждать распознавания после клавиши «Я договорил»
 VOICE_SILENCE = 0.5  # после какой паузы команда считается законченной
 VOICE_STEPS = 3     # на сколько шагов меняют скорость «быстрее» и «медленнее»
 CLIP_CHARS = 20_000
+SEARCHING = -1      # номер запроса, пока ищем в сети: к модели он ещё не ушёл
 SPEAKERS = {"system": "Собеседник", "mic": "Я"}
 
 
@@ -96,7 +100,7 @@ def grab_screen(monitor: str) -> QImage:
     return screen.grabWindow(0).toImage()
 
 
-def encode_image(image: QImage, max_side: int) -> str:
+def encode_image(image: QImage, max_side: int, quality: int = 88) -> str:
     """Уменьшает и сжимает снимок в data URL. Выполняется в фоне: это десятки миллисекунд."""
     if image.isNull():
         raise RuntimeError(t("Windows не дала сделать снимок экрана"))
@@ -107,7 +111,7 @@ def encode_image(image: QImage, max_side: int) -> str:
         )
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.save(buffer, "JPEG", 88)
+    image.save(buffer, "JPEG", quality)
     return "data:image/jpeg;base64," + base64.b64encode(bytes(buffer.data())).decode()
 
 
@@ -136,6 +140,13 @@ class Turn:
     wait: float = 0  # секунд до первых слов ответа
     query: str = ""  # по каким словам искать в материалах
     role: str = ""  # fast | smart | fallback, пусто — основная модель
+    topic: str = ""  # что искать в сети, если поиск включён
+    search: bool = False  # искать попросили голосом, даже если поиск выключен
+    links: list[str] = field(default_factory=list)  # страницы, которые просят прочитать
+    sources: list[Source] = field(default_factory=list)
+    pages: str = ""  # прочитанное по ссылкам: нужно и для следующих вопросов
+    stage: str = ""  # что происходит до ответа
+    problem: str = ""  # почему ответ без поиска или без страницы
 
     def info(self) -> str:
         parts = [t("резерв")] if self.role == "fallback" else []
@@ -182,6 +193,9 @@ class Controller(QObject):
         self.clip = ""            # последний скопированный текст, никуда не отправлен
         self.copied = 0           # какой блок кода копировать следующим
         self.summaries: set[LLMClient] = set()
+        self.lookup: WebLookup | None = None  # поиск, которого ждёт текущий вопрос
+        self.old_lookups: set[WebLookup] = set()
+        self._waiting: tuple[list, list] = ([], [])  # кому и что отправить после поиска
 
         self.listener: AudioListener | None = None
         self.old_listeners: set[AudioListener] = set()
@@ -190,7 +204,7 @@ class Controller(QObject):
         self.audio_pending = False
         self.voice_on = False     # управление голосом включено
         self.voice: AudioListener | None = None  # свой микрофон, если звук слушает не его
-        self._called = 0.0        # до какого времени фраза идёт без обращения
+        self._called = 0.0        # до какого времени обращение не нужно
 
         self.knowledge = KnowledgeBase()
         self._knowledge_number = 0
@@ -231,6 +245,7 @@ class Controller(QObject):
         self.overlay.turn_reached.connect(self._on_reached)
         self.overlay.smart_toggled.connect(self._on_smart)
         self.overlay.voice_requested.connect(self.toggle_voice)
+        self.overlay.web_toggled.connect(self._on_web)
         self.overlay.set_brevity(self.config["brevity"])
         self._show_next_model()
 
@@ -249,6 +264,7 @@ class Controller(QObject):
         customize.changed.connect(self.apply_settings)
         customize.opacity_changed.connect(self.set_opacity)
         self.overlay.opacity_requested.connect(self.set_opacity)
+        self.overlay.prompter_mode_requested.connect(self.toggle_prompter_mode)
         self.set_opacity(self.config["ui"]["opacity"])
         customize.recording.connect(self._on_recording)
 
@@ -312,6 +328,7 @@ class Controller(QObject):
             self.session = self.store.new_session(self.config.llm["model"])
             self.clear()
             self.overlay.set_smart(False)
+            self.overlay.set_web(self.config["web"]["enabled"])
             self._show_next_model()
             self._sync_session()
         self.launcher.hide()
@@ -590,6 +607,7 @@ class Controller(QObject):
         }
         in_session = {
             "focus_input": self.overlay.focus_input,
+            "web": self.overlay.toggle_web,
             "click_through": self.toggle_click_through,
             "expand": self.overlay.toggle_size,
             "prompter": self.toggle_prompter,
@@ -631,9 +649,15 @@ class Controller(QObject):
         self.config["ui"]["masked"] = not self.config["ui"]["masked"]
         self.overlay.apply_ui()
 
+    def toggle_prompter_mode(self) -> None:
+        ui = self.config["ui"]
+        ui["prompter_mode"] = "scroll" if ui["prompter_mode"] == "phrases" else "phrases"
+        self.overlay.apply_ui()
+        self.launcher.customize.sync()
+
     def clear(self) -> None:
         """Новый разговор: модель забывает прошлые вопросы, история на диске остаётся."""
-        self.llm.cancel()
+        self._cancel_request()
         self.request = 0
         self.audio_pending = False
         self.turns.clear()
@@ -748,18 +772,20 @@ class Controller(QObject):
             return
         self.clip = ""
         content = [text_part(f"Разбери скопированный текст или код и ответь по сути:\n\n{text}")]
-        self._send(content, "Буфер", text, text, text)
+        self._send(content, "Буфер", text, text, text, links=self._links(text))
 
     def _capture(self, send: bool) -> None:
         if not self.session:
             self.start_session()
         session, settings = self.session, self.config["screen"]
-        image, side = grab_screen(settings["monitor"]), settings["max_side"]
+        image, side, quality = grab_screen(settings["monitor"]), settings["max_side"], 88
+        if self.config["ui"]["low_end"]:
+            side, quality = min(side, LITE_SIDE), LITE_QUALITY
 
         def work():
             url = error = ""
             try:
-                url = encode_image(image, side)
+                url = encode_image(image, side, quality)
             except Exception as exc:
                 error = t("Скриншот не получен: {0}", exc)
             try:
@@ -822,6 +848,16 @@ class Controller(QObject):
             name = short_name(self._next_route()["model"])
             self.overlay.notice(t("Дальше отвечает {0}", name))
 
+    def _on_web(self) -> None:
+        if self.overlay.web:
+            name = PROVIDERS[self.config["web"]["provider"]]
+            self.overlay.notice(t("Поиск включён: {0}", name), 3000)
+        else:
+            self.overlay.notice(t("Поиск в сети выключен"), 2000)
+
+    def _links(self, text: str) -> list[str]:
+        return find_links(text) if self.config["web"]["read_links"] else []
+
     def _limits(self) -> tuple[float, float]:
         return self.config["request_timeout"], self.config["first_answer_timeout"]
 
@@ -840,10 +876,11 @@ class Controller(QObject):
             if isinstance(message["content"], list):
                 parts = []
                 for part in reversed(message["content"]):
+                    part = {k: v for k, v in part.items() if k != "page"}  # наша пометка
                     if part["type"] == "image_url":
                         left -= 1
                         if left < 0:
-                            part = text_part("[более ранний снимок экрана]")
+                            part = text_part(OLD_SHOT)
                     parts.append(part)
                 message = {**message, "content": parts[::-1]}
                 if all(p["type"] == "text" for p in parts):  # так понимают и простые серверы
@@ -851,7 +888,21 @@ class Controller(QObject):
             messages.append(message)
         return [{"role": "system", "content": system}, *messages[::-1]]
 
-    def _send(self, content: list, kind: str, shown: str, question: str, query: str) -> None:
+    def _forget_shots(self) -> None:
+        """Снимки старше трёх последних модели уже не уходят: не держим их в памяти."""
+        kept = set()
+        for turn in reversed(self.turns):
+            for part in reversed(turn.content):
+                if part["type"] != "image_url" or id(part) in kept:
+                    continue  # повтор вопроса показывает тот же снимок
+                if len(kept) < MAX_SHOTS:
+                    kept.add(id(part))
+                else:  # тот же словарь лежит и в памяти разговора
+                    part.clear()
+                    part.update(text_part(OLD_SHOT))
+
+    def _send(self, content: list, kind: str, shown: str, question: str, query: str, **web) -> None:
+        """web — поля вопроса для поиска в сети: topic, search, links."""
         task = self._task(kind, content)
         problem = self.config.llm_problem(task)
         if problem:
@@ -862,10 +913,10 @@ class Controller(QObject):
                 {"type": "image_url", "image_url": {"url": url}} for url in self.shots
             ]
             self.shots = []
-        self._ask(Turn(kind, shown, question, content, query=query))
+        self._ask(Turn(kind, shown, question, content, query=query, **web))
 
     def _ask(self, turn: Turn) -> None:
-        self.llm.cancel()  # новый вопрос важнее недописанного ответа
+        self._cancel_request()  # новый вопрос важнее недописанного ответа
         self._close_unfinished()
         self.audio_pending = False
         self.unanswered.clear()
@@ -877,8 +928,14 @@ class Controller(QObject):
         follow = turn.kind != "Услышано" or self._on_latest()
         turn.model, turn.role = routes[0]["model"], routes[0]["role"]
         self.turns.append(turn)
+        self._forget_shots()
         self._show_attached()
-        self.request = self.llm.ask(routes, messages, *self._limits())
+        # Ссылка в вопросе — просьба прочитать именно её, поэтому искать тогда не нужно.
+        topic = turn.topic if (turn.search or self.overlay.web) and not turn.links else ""
+        if topic or turn.links:
+            self._look_up(turn, topic, routes, messages)
+        else:
+            self.request = self.llm.ask(routes, messages, *self._limits())
         self.overlay.add_turn(turn, follow)
         if follow:
             self.position = len(self.turns) - 1
@@ -888,10 +945,53 @@ class Controller(QObject):
             self.overlay.notice(t("Новый ответ: {0}", self.config['hotkeys']['next']), 3000)
         self.overlay.set_live("")
 
-    def ask_text(self, text: str) -> None:
+    def _look_up(self, turn: Turn, topic: str, routes: list, messages: list) -> None:
+        turn.stage = t("Ищу в сети…") if topic else t("Читаю страницу…")
+        self.request, self._waiting = SEARCHING, (routes, messages)
+        self.lookup = WebLookup(topic, turn.links, self.config["web"], self)
+        self.lookup.done.connect(self._on_found)
+        self.lookup.finished.connect(self._on_lookup_finished)
+        self.lookup.start()
+
+    def _on_found(self, sources: list, failed: list, problem: str) -> None:
+        """Поиск закончен, удачно или нет: вопрос уходит модели."""
+        if self.sender() is not self.lookup or self.request != SEARCHING:
+            return
+        self._drop_lookup()
+        turn, (routes, messages) = self.turns[-1], self._waiting
+        turn.sources, turn.stage, turn.problem = sources, "", problem
+        found = context(sources, failed)
+        if turn.links and sources:
+            turn.pages = found
+        last = messages[-1]
+        if isinstance(last["content"], str):
+            last = {**last, "content": f"{last['content']}\n\n{found}"}
+        else:
+            last = {**last, "content": [*last["content"], text_part(found)]}
+        self.request = self.llm.ask(routes, [*messages[:-1], last], *self._limits())
+        self.overlay.refresh_answer()
+
+    def _drop_lookup(self) -> None:
+        if self.lookup:
+            self.old_lookups.add(self.lookup)  # держим ссылку, пока поток не завершится
+            self.lookup = None
+
+    def _on_lookup_finished(self) -> None:
+        lookup = self.sender()
+        self.old_lookups.discard(lookup)
+        lookup.deleteLater()
+
+    def _cancel_request(self) -> None:
+        self.llm.cancel()
+        if self.lookup:
+            self.lookup.cancel()
+            self._drop_lookup()
+
+    def ask_text(self, text: str, search: bool = False) -> None:
         heard = self._heard_context()
         content = f"Недавно прозвучало:\n{heard}\n\nВопрос: {text}" if heard else text
-        self._send([text_part(content)], "Вопрос", text, text, f"{text} {heard}")
+        self._send([text_part(content)], "Вопрос", text, text, f"{text} {heard}",
+                   topic=text, search=search, links=self._links(text))
 
     def ask_heard(self) -> None:
         heard, last = self._heard_context(), self.phrases[-1][1]
@@ -900,7 +1000,7 @@ class Controller(QObject):
             "Ответь на последний вопрос или реплику с учётом предыдущих."
         )
         question = "\n".join(self.unanswered or [last])
-        self._send([text_part(content)], "Услышано", last, question, heard)
+        self._send([text_part(content)], "Услышано", last, question, heard, topic=last)
 
     def answer_heard_now(self) -> None:
         """Enter в пустом поле: отправить снимки или ответить на услышанное."""
@@ -950,13 +1050,22 @@ class Controller(QObject):
         content = turn.content
         if turn.kind == "Услышано":
             content = [text_part(turn.question)]
+        if turn.pages:  # в памяти остаются страницы только из последнего такого вопроса
+            for message in self.dialog:
+                if isinstance(message["content"], list):
+                    message["content"] = [p for p in message["content"] if not p.get("page")]
+            content = [*content, {**text_part(turn.pages), "page": True}]
         self.dialog += [
             {"role": "user", "content": content},
             {"role": "assistant", "content": turn.answer},
         ]
         del self.dialog[:-DIALOG_MESSAGES]
         if self.session and self.config["save_history"]:
-            error = self.store.add(self.session, turn.kind, turn.question, turn.answer, turn.model)
+            answer = turn.answer
+            links = [f"[{n}] [{s.site}](<{s.url}>)" for n, s in used(answer, turn.sources)]
+            if links:
+                answer += "\n\n" + " · ".join(links)
+            error = self.store.add(self.session, turn.kind, turn.question, answer, turn.model)
             if error:
                 self.overlay.notice(error, 4000)
 
@@ -973,7 +1082,7 @@ class Controller(QObject):
             self.overlay.end_answer()
 
     def stop_answer(self) -> None:
-        self.llm.cancel()
+        self._cancel_request()
         self.audio_pending = False
         self._close_unfinished()
 
@@ -986,7 +1095,10 @@ class Controller(QObject):
         if self.dialog and self.dialog[-1] == {"role": "assistant", "content": turn.answer}:
             del self.dialog[-2:]
         self.position = len(self.turns) - 1
-        self._ask(Turn(turn.kind, turn.shown, turn.question, turn.content, query=turn.query))
+        self._ask(Turn(
+            turn.kind, turn.shown, turn.question, turn.content, query=turn.query,
+            topic=turn.topic, search=turn.search, links=turn.links,
+        ))
 
     def _on_failed(self, rid: int, text: str) -> None:
         if rid == self.request:
@@ -1017,6 +1129,7 @@ class Controller(QObject):
         listener = AudioListener(self.config["audio"], self.config.stt_key(), self)
         self.listener = listener
         listener.phrase.connect(self._on_phrase)
+        listener.continued.connect(self._on_continued)
         listener.status.connect(self._on_audio_status)
         listener.listening.connect(self._on_listening)
         listener.failed.connect(self._on_audio_failed)
@@ -1064,6 +1177,17 @@ class Controller(QObject):
             return
         if source == "mic" and self.voice_on and self._obey(text):
             return  # это сказано программе, а не собеседнику
+        self._hear(source, text)
+
+    def _on_continued(self, source: str, text: str) -> None:
+        """Продолжение длинной речи: обращение в её середине — просто слово."""
+        called = source == "mic" and self.voice_on and time.monotonic() < self._called
+        if not self.session or (called and self._obey(text)):
+            return
+        if self.sender() is self.listener:
+            self._hear(source, text)
+
+    def _hear(self, source: str, text: str) -> None:
         self.phrases.append((source, text))
         self.unanswered.append(text)
         if self.config["save_history"]:
@@ -1099,7 +1223,7 @@ class Controller(QObject):
         self._called = 0.0
         self.overlay.set_voice(True)
         self._sync_voice()
-        name = voice.call_word(self.config["voice"]["name"])
+        name = voice.call_title(self.config["voice"]["name"])
         # Подсказка стоит до первой команды: в малом окне статус-бар для неё узок.
         self.overlay.set_live(t("Скажите: «{0}, {1}»", name, voice.examples()[0]))
 
@@ -1126,6 +1250,7 @@ class Controller(QObject):
             }
             self.voice = AudioListener(audio, self.config.stt_key(), self)
             self.voice.phrase.connect(self._on_voice)
+            self.voice.continued.connect(self._on_continued)
             self.voice.speaking.connect(self._on_speaking)
             self.voice.status.connect(self._on_voice_status)
             self.voice.failed.connect(self._on_voice_failed)
@@ -1177,11 +1302,10 @@ class Controller(QObject):
             return False
         self._called = 0.0
         self.overlay.set_live("")
-        if heard.action == "call":
-            self._called = time.monotonic() + CALL_SECONDS
-            self.overlay.notice(t("Слушаю…"), int(CALL_SECONDS * 1000))
-        elif heard.action == "ask":
+        if heard.action == "ask":
             self.ask_text(heard.text)
+        elif heard.action == "search":
+            self.ask_text(heard.text, search=True)
         else:
             self.overlay.notice(t("Команда: {0}", heard.text), 2500)
             self._command(heard)
@@ -1242,6 +1366,8 @@ class Controller(QObject):
                 "clear": self.clear,
                 "wipe": self.wipe,
                 "end": self.end_session,
+                "web_on": lambda: switch(o.web, True, o.toggle_web),
+                "web_off": lambda: switch(o.web, False, o.toggle_web),
                 "voice_off": self.toggle_voice,
             }[action]()
 
@@ -1261,7 +1387,7 @@ class Controller(QObject):
         self.launcher.customize.flush()
         self.launcher.home.flush()
         self._stop_hotkeys()
-        self.llm.cancel()
+        self._cancel_request()
         for client in self.summaries:
             client.cancel()
         self.stop_voice()
@@ -1270,6 +1396,8 @@ class Controller(QObject):
             self._export(self.session, summary=False)
         for listener in list(self.old_listeners):
             listener.wait(3000)
+        for lookup in list(self.old_lookups):
+            lookup.wait(1000)
         self.overlay.save_geometry()
         error = self.config.save()
         if error:

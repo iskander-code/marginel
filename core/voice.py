@@ -1,6 +1,7 @@
-"""Голосовые команды: обращение по имени, затем команда или вопрос.
+"""Голосовые команды: слово-обращение, затем команда или вопрос.
 
-Команда узнаётся, только если это вся фраза целиком. Всё остальное после обращения — вопрос.
+Обращение — обычное слово, оно звучит и в разговоре. Поэтому оно должно стоять первым во фразе,
+а после него должно быть что-то ещё. Команда узнаётся, только если это вся остальная фраза.
 """
 from __future__ import annotations
 
@@ -9,7 +10,6 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from core import i18n
-from core.i18n import t
 
 # Действие → фразы на каждом языке. Первая фраза показывается в «Помощи».
 COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -174,6 +174,16 @@ COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
         "kk": ("сессияны аяқта",),
         "en": ("end the session", "end session"),
     },
+    "web_on": {
+        "ru": ("включи поиск", "включи поиск в сети"),
+        "kk": ("іздеуді қос",),
+        "en": ("turn on search", "turn on web search"),
+    },
+    "web_off": {
+        "ru": ("выключи поиск", "выключи поиск в сети"),
+        "kk": ("іздеуді өшір",),
+        "en": ("turn off search", "turn off web search"),
+    },
     "voice_off": {
         "ru": ("выключи голос", "не слушай меня", "выключи микрофон"),
         "kk": ("дауысты өшір", "мені тыңдама"),
@@ -183,42 +193,83 @@ COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
 # Ошибка распознавания не должна ничего стереть или закрыть: только точное совпадение.
 EXACT = {"clear", "wipe", "end", "voice_off", "listen_off", "hide"}
 SPEED = ("скорость", "жылдамдық", "speed")
-BEFORE = {"эй", "ну", "а", "так", "окей", "ок", "ok", "okay", "hey", "слушай", "әй"}
+# После этих слов идёт запрос для поиска в сети. Первое показывается в «Помощи».
+SEARCH = {
+    "ru": ("погугли", "загугли", "найди", "поищи", "найди в сети", "поищи в сети",
+           "найди в интернете", "поищи в интернете"),
+    "kk": ("ізде", "гуглда", "интернеттен ізде"),
+    "en": ("search", "search for", "google", "look up", "search the web for"),
+}
+# Слово-обращение по умолчанию и то, как его ещё пишет распознавание.
+CALL_WORDS = {"ru": ("хорошо",), "kk": ("жарайды",), "en": ("alright", "all right")}
+# «Хорошо, спасибо» говорят собеседнику: если после обращения только такие слова, это не вопрос.
+SMALL_TALK = {
+    "да", "нет", "ну", "ладно", "хорошо", "спасибо", "большое", "понял", "поняла", "поняли",
+    "понятно", "ясно", "договорились", "согласен", "согласна", "давай", "давайте", "тогда", "я",
+    "yes", "no", "ok", "okay", "thanks", "thank", "you", "got", "it", "sure", "great", "then",
+    "иә", "жоқ", "рахмет", "рақмет", "түсіндім", "түсінікті", "жақсы", "келістік",
+}
 POLITE = {"пожалуйста", "please", "өтінемін"}
+SEPARATORS = " \t\n,.:;!?…-–—"
 SIMILAR = 0.84
 _EXACT_PHRASES = {
     phrase: action
     for action, languages in COMMANDS.items() for phrases in languages.values() for phrase in phrases
 }
+# Длинные первыми: «найди в сети» раньше, чем «найди».
+_SEARCH_WORDS = sorted(
+    (phrase.split() for phrases in SEARCH.values() for phrase in phrases), key=len, reverse=True
+)
 
 
 @dataclass(frozen=True)
 class Heard:
-    action: str       # имя из COMMANDS, либо call, ask, speed
-    text: str = ""    # вопрос для ask, сказанная команда для остальных
+    action: str       # имя из COMMANDS, либо ask, search, speed
+    text: str = ""    # вопрос для ask и search, сказанная команда для остальных
     number: int = 0
 
 
 def call_word(name: str) -> str:
-    return name.strip() or t("Компьютер")
+    return name.strip() or CALL_WORDS[i18n.current()][0]
+
+
+def call_title(name: str) -> str:
+    word = call_word(name)
+    return word[:1].upper() + word[1:]
 
 
 def examples() -> list[str]:
     """По одной фразе на команду на языке интерфейса."""
-    return [languages[i18n.current()][0] for languages in COMMANDS.values()]
+    language = i18n.current()
+    first, *rest = (phrases[language][0] for phrases in COMMANDS.values())
+    return [first, f"{SEARCH[language][0]} …", *rest]
 
 
 def _plain(word: str) -> str:
     return word.casefold().replace("ё", "е")
 
 
-def _is_name(words: list[str], name: list[str]) -> bool:
-    said, wanted = " ".join(words), " ".join(name)
-    names = {"компьютер", "computer"} if wanted in ("компьютер", "computer") else {wanted}
-    return any(
-        abs(len(said) - len(n)) <= 2 and SequenceMatcher(None, said, n).ratio() >= 0.8
-        for n in names
-    )
+def _tokens(text: str) -> list[tuple[str, int]]:
+    """Слова и место, где каждое кончается."""
+    return [(_plain(m.group()), m.end()) for m in re.finditer(r"\w+", text)]
+
+
+def _after_name(text: str, name: str) -> str | None:
+    """Всё, что сказано после обращения. None, если фраза начинается не с него."""
+    said = _tokens(text)
+    wanted = " ".join(word for word, _ in _tokens(call_word(name)))
+    common = next((words for words in CALL_WORDS.values() if wanted in words), None)
+    for variant in common or (wanted,):
+        size = len(variant.split())
+        start = " ".join(word for word, _ in said[:size])
+        # Обычное слово должно совпасть точно: «хороший» — это не обращение.
+        # Редкому имени прощаем ошибку распознавания.
+        if start == variant or (
+            not common and abs(len(start) - len(variant)) <= 2
+            and SequenceMatcher(None, start, variant).ratio() >= 0.8
+        ):
+            return text[said[size - 1][1]:].lstrip(SEPARATORS) if said else None
+    return None
 
 
 def _command(words: list[str]) -> tuple[str, int] | None:
@@ -240,26 +291,35 @@ def _command(words: list[str]) -> tuple[str, int] | None:
     return action, 0
 
 
+def _search(rest: str, said: list[tuple[str, int]]) -> str | None:
+    """Запрос для поиска. Пустая строка — искать попросили, но не сказали что."""
+    words = [word for word, _ in said]
+    for start in _SEARCH_WORDS:
+        if words[:len(start)] == start:
+            return rest[said[len(start) - 1][1]:].strip(SEPARATORS)
+    if words[-1] == "ізде":  # по-казахски глагол стоит и в конце
+        return rest[:said[-2][1]]
+    return None
+
+
 def parse(text: str, name: str, called: bool = False) -> Heard | None:
     """Разбирает фразу. None — обращались не к программе.
 
-    called: имя прозвучало только что отдельно, и эта фраза идёт сразу за ним.
+    called: человек нажал «Я договорил», поэтому обращение не нужно.
     """
-    spans = [(_plain(m.group()), m.start(), m.end()) for m in re.finditer(r"\w+", text)]
-    wanted = [_plain(w) for w in re.findall(r"\w+", call_word(name))]
-    start = 0
-    while start < len(spans) and spans[start][0] in BEFORE:
-        start += 1
-    size = max(1, len(wanted))
-    named = _is_name([w for w, _, _ in spans[start:start + size]], wanted)
-    if named:
-        spans = spans[start + size:]
-    elif not called:
+    rest = _after_name(text, name)
+    if rest is None and called:
+        rest = text.strip()
+    said = _tokens(rest or "")
+    if not said:
         return None
-    if not spans:
-        return Heard("call") if named else None
-    rest = text[spans[0][1]:].strip()
-    found = _command([w for w, _, _ in spans])
+    words = [word for word, _ in said]
+    found = _command(words)
     if found:
-        return Heard(found[0], rest.rstrip(" .!?,"), found[1])
+        return Heard(found[0], rest.rstrip(SEPARATORS), found[1])
+    if not called and SMALL_TALK.issuperset(words):
+        return None
+    query = _search(rest, said)
+    if query is not None:
+        return Heard("search", query) if query else None
     return Heard("ask", rest[0].upper() + rest[1:])

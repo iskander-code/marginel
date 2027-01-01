@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "1.4.1"
+APP_VERSION = "2.0.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -134,8 +134,15 @@ DEFAULTS: dict = {
         "listen_on_start": True,
     },
     "voice": {
-        "name": "",  # обращение к программе, пусто — «Компьютер»
+        "name": "",  # обращение к программе, пусто — слово по умолчанию
         "with_session": False,  # включать голос вместе с сессией
+    },
+    "web": {
+        "enabled": False,  # включён ли поиск в начале сессии
+        "provider": "duckduckgo",  # duckduckgo | tavily
+        "tavily_key": "",
+        "results": 4,
+        "read_links": True,  # открывать страницы по ссылкам из вопроса
     },
     "screen": {
         "monitor": "",  # пусто — тот, на котором курсор
@@ -153,6 +160,11 @@ DEFAULTS: dict = {
         "prompter_speed": 130,  # суфлёр: слов в минуту
         "prompter_width": 760,
         "prompter_height": 96,
+        "prompter_mode": "scroll",  # scroll — прокрутка | phrases — по 2–4 слова
+        "prompter_column": 0,  # ширина текста; 0 — вся полоска
+        "prompter_large": False,
+        "prompter_top": 0,  # отступ от верхнего края экрана
+        "low_end": False,  # экономия: меньше кадров, без анимаций, снимки легче
     },
     "hotkeys": {
         "toggle": "Ctrl+\\",
@@ -163,6 +175,7 @@ DEFAULTS: dict = {
         "listen": "Ctrl+Shift+L",
         "voice": "Ctrl+Alt+M",
         "voice_done": "Ctrl+Alt+D",
+        "web": "Ctrl+Alt+G",
         "click_through": "Ctrl+Shift+C",
         "expand": "Ctrl+Alt+Enter",
         "prompter": "Ctrl+Shift+T",
@@ -184,6 +197,8 @@ DEFAULTS: dict = {
 PROMPTER_SPEED = (40, 400)  # слов в минуту
 PROMPTER_WIDTH = (320, 2400)
 PROMPTER_HEIGHT = (48, 260)
+PROMPTER_COLUMN = (240, 1200)
+PROMPTER_TOP = (0, 300)
 # Допустимые значения: config.json могли править вручную.
 _RANGES = {
     ("request_timeout",): (5, 600),
@@ -193,7 +208,9 @@ _RANGES = {
     ("ui", "prompter_speed"): PROMPTER_SPEED,
     ("ui", "prompter_width"): PROMPTER_WIDTH,
     ("ui", "prompter_height"): PROMPTER_HEIGHT,
+    ("ui", "prompter_top"): PROMPTER_TOP,
     ("screen", "max_side"): (640, 4096),
+    ("web", "results"): (3, 5),
     ("audio", "rms_threshold"): (0.0005, 0.5),
     ("audio", "silence_seconds"): (0.3, 5),
     ("audio", "max_phrase_seconds"): (3, 20),
@@ -343,6 +360,14 @@ class Config:
         for name, allowed in (("mode", ("cloud", "local")), ("source", ("system", "mic", "both"))):
             if data["audio"][name] not in allowed:
                 data["audio"][name] = DEFAULTS["audio"][name]
+        if data["web"]["provider"] not in ("duckduckgo", "tavily"):
+            data["web"]["provider"] = DEFAULTS["web"]["provider"]
+        ui = data["ui"]
+        if ui["prompter_mode"] not in ("scroll", "phrases"):
+            ui["prompter_mode"] = DEFAULTS["ui"]["prompter_mode"]
+        if ui["prompter_column"]:
+            low, high = PROMPTER_COLUMN
+            ui["prompter_column"] = max(low, min(high, ui["prompter_column"]))
         for name in ("geometry", "big_geometry"):
             if not all(type(v) is int and abs(v) < 100_000 for v in data["ui"][name]):
                 data["ui"][name] = []

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen,
 )
@@ -19,7 +19,8 @@ from core.llm_client import short_name
 from ui import theme
 from ui.chat import COLUMN, PADDING, Chat, QuestionField, Welcome, tool
 from ui.markdown import code_blocks
-from ui.prompter import Prompter
+from ui.widgets import HoverButton
+from ui.prompter import LARGE, MARGINS, SOFT, Prompter
 
 MIN_OPACITY, MAX_OPACITY = 15, 100
 MIN_WIDTH, MIN_LIMIT = 300, 160
@@ -107,6 +108,8 @@ class ElidedLabel(QLabel):
             self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, width)
         )
 
+RENDER, LITE_RENDER = 65, 150  # мс между перерисовками растущего ответа
+
 
 class Overlay(QWidget):
     asked = pyqtSignal(str)
@@ -117,6 +120,7 @@ class Overlay(QWidget):
     click_through_requested = pyqtSignal()
     brevity_selected = pyqtSignal(str)
     opacity_requested = pyqtSignal(int)
+    prompter_mode_requested = pyqtSignal()
     screenshot_requested = pyqtSignal()
     clipboard_requested = pyqtSignal()
     stop_requested = pyqtSignal()
@@ -125,6 +129,7 @@ class Overlay(QWidget):
     turn_reached = pyqtSignal(int)
     smart_toggled = pyqtSignal()
     voice_requested = pyqtSignal()
+    web_toggled = pyqtSignal()
 
     def __init__(self, ui: dict):
         super().__init__(
@@ -137,6 +142,7 @@ class Overlay(QWidget):
         self.click_through = False
         self.prompting = False  # окно свёрнуто в полоску суфлёра
         self.smart = False      # следующий вопрос уйдёт умной модели
+        self.web = False        # перед ответом искать в сети
         self._glass = MAX_OPACITY
         self._limit = 440
         self._position = ""
@@ -150,7 +156,7 @@ class Overlay(QWidget):
         self.setMinimumWidth(MIN_WIDTH)
         self._build()
         # Markdown перерисовывается не чаще ~15 раз в секунду, даже если текст идёт быстрее.
-        self._render_timer = QTimer(self, singleShot=True, interval=65)
+        self._render_timer = QTimer(self, singleShot=True, interval=RENDER)
         self._render_timer.timeout.connect(self._render_last)
         self._notice_timer = QTimer(self, singleShot=True)
         self._notice_timer.timeout.connect(self._show_model)
@@ -253,6 +259,9 @@ class Overlay(QWidget):
         self.star = tool(self._toggle_smart, t("Отвечать умной моделью"))
         self.star.setCheckable(True)
         tools.addWidget(self.star)
+        self.globe = tool(self.toggle_web)
+        self.globe.setCheckable(True)
+        tools.addWidget(self.globe)
         self.styles = QButtonGroup(self)
         for number, (value, (title, _)) in enumerate(BREVITY.items()):
             button = QPushButton(t(title), checkable=True)
@@ -273,10 +282,12 @@ class Overlay(QWidget):
         self.prompter = Prompter(self.ui["prompter_speed"])
         self.prompter.close_requested.connect(self.toggle_prompter)
         self.prompter.voice_requested.connect(self.voice_requested)
+        self.prompter.mode_requested.connect(self.prompter_mode_requested)
         self.prompter.hide()
         root.addWidget(self.prompter, 1)
         self._listening = self._voice = False
         self.set_voice(False)
+        self.set_web(False)
 
     def _toggle_smart(self) -> None:
         self.set_smart(not self.smart)
@@ -285,6 +296,18 @@ class Overlay(QWidget):
     def set_smart(self, on: bool) -> None:
         self.smart = on
         self.star.setChecked(on)
+        self._paint_icons()
+
+    def toggle_web(self) -> None:
+        self.set_web(not self.web)
+        self.web_toggled.emit()
+
+    def set_web(self, on: bool) -> None:
+        self.web = on
+        self.globe.setChecked(on)
+        tip = t("Поиск в сети включён") if on else t("Поиск в сети выключен")
+        self.globe.setToolTip(tip)
+        self.globe.setAccessibleName(tip)
         self._paint_icons()
 
     def set_routing(self, enabled: bool) -> None:
@@ -316,7 +339,8 @@ class Overlay(QWidget):
         self._paint_icons()
         self.set_opacity(self.ui["opacity"])
         self.prompter.renderer.masked = masked
-        self.prompter.set_default_speed(self.ui["prompter_speed"])
+        HoverButton.animated = not self.ui["low_end"]
+        self.prompter.configure(self.ui)
         self.input.fit()
         self._fit()
         self._keep_place()
@@ -336,6 +360,7 @@ class Overlay(QWidget):
         self.camera.setIcon(theme.icon("camera", idle))
         self.strip.setIcon(theme.icon("prompter", idle))
         self.star.setIcon(theme.icon("star", c["accent"] if self.smart else idle, self.smart))
+        self.globe.setIcon(theme.icon("globe", c["accent"] if self.web else idle))
         self.prompter.look(self.ui["masked"], idle)
         self.chat.welcome.paint_icons(idle)
         self.send.setIcon(theme.icon(
@@ -386,10 +411,13 @@ class Overlay(QWidget):
         # Полоска суфлёра прозрачнее обычного окна: под ней видно собеседника.
         share = self._glass / 100 * (0.8 if self.prompting else 1)
         base.setAlpha(round(255 * share))
+        if self.prompting and self.prompter.bare:
+            self._paint_backing(painter, base)
+            return
         painter.setBrush(base)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(area, 12, 12)
-        if self.ui["masked"]:
+        if self.ui["masked"] or self.ui["low_end"]:
             return
         # Лёгкий блик сверху и тонкая рамка создают ощущение стекла без размытия.
         sheen = QLinearGradient(area.topLeft(), area.bottomLeft())
@@ -397,6 +425,20 @@ class Overlay(QWidget):
         sheen.setColorAt(min(1.0, 70 / area.height()), QColor(255, 255, 255, 0))
         painter.setBrush(sheen)
         painter.setPen(QPen(QColor(255, 255, 255, 34), 1))
+        painter.drawRoundedRect(area, 12, 12)
+
+    def _paint_backing(self, painter: QPainter, base: QColor) -> None:
+        """Мягкая тень только под колонкой суфлёра. Вокруг неё видно экран, клики проходят."""
+        base.setAlpha(max(base.alpha(), 150))  # светлые буквы должны читаться и на белом
+        clear = QColor(base)
+        clear.setAlpha(0)
+        area = self.prompter.backing().translated(QPointF(self.prompter.pos()))
+        edge = SOFT / area.width()
+        soft = QLinearGradient(area.topLeft(), area.topRight())
+        for place, tone in ((0, clear), (edge, base), (1 - edge, base), (1, clear)):
+            soft.setColorAt(place, tone)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(soft)
         painter.drawRoundedRect(area, 12, 12)
 
     def set_click_through(self, enabled: bool) -> None:
@@ -420,7 +462,7 @@ class Overlay(QWidget):
         """Пока микрофон включён, его значок виден в любом размере окна."""
         self._voice = active
         self.mic.setToolTip(t("Выключить управление голосом") if active else t("Управлять голосом"))
-        self.prompter.mic.setVisible(active)
+        self.prompter.set_voice(active)
         self._paint_icons()
 
     def set_model(self, name: str, role: str = "") -> None:
@@ -554,7 +596,8 @@ class Overlay(QWidget):
         self._fit()
         # Длинный ответ рисуется дольше: обновляем реже, чтобы окно не подвисало.
         spent = int((time.perf_counter() - started) * 1000)
-        self._render_timer.setInterval(max(65, min(1500, spent * 5)))
+        least = LITE_RENDER if self.ui["low_end"] else RENDER
+        self._render_timer.setInterval(max(least, min(1500, spent * 5)))
 
     def _send_or_stop(self) -> None:
         if self._busy:
@@ -643,14 +686,16 @@ class Overlay(QWidget):
         self.update()
 
     def _place_prompter(self) -> None:
-        """По центру самого верха того монитора, на котором было окно."""
+        """По центру верха того монитора, на котором было окно: там камера."""
         screen = QGuiApplication.screenAt(self.geometry().center()) or self.screen()
         area = screen.availableGeometry()
-        width = min(int(self.ui["prompter_width"]), area.width())
+        column = self.ui["prompter_column"]
+        width = min(column + MARGINS if column else int(self.ui["prompter_width"]), area.width())
+        height = round(self.ui["prompter_height"] * (LARGE if self.ui["prompter_large"] else 1))
         self.layout().activate()  # иначе спрятанные части не дадут окну сжаться
         self.setGeometry(
-            area.left() + (area.width() - width) // 2, area.top(),
-            width, int(self.ui["prompter_height"]),
+            screen.geometry().left() + (screen.geometry().width() - width) // 2,
+            area.top() + min(self.ui["prompter_top"], area.height() - height), width, height,
         )
 
     def _feed_prompter(self) -> None:

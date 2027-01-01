@@ -21,7 +21,7 @@ DIR = Path(BOX.name)
 cc.Config.__init__.__defaults__ = (DIR / "config.json",)
 ch.HistoryStore.__init__.__defaults__ = (DIR / "history",)
 for number, action in enumerate(cc.DEFAULTS["hotkeys"]):  # не мешаем обычным сочетаниям
-    group = "Ctrl+Alt+Shift+F" if number < 12 else "Ctrl+Shift+F"
+    group = ("Ctrl+Alt+Shift+F", "Ctrl+Shift+F", "Ctrl+Alt+F")[number // 12]
     cc.DEFAULTS["hotkeys"][action] = f"{group}{number % 12 + 1}"
 cc.DEFAULTS["ui"]["language"] = "ru"
 cc.DEFAULTS["provider"] = "Custom"
@@ -30,7 +30,7 @@ cc.DEFAULTS["providers"]["Groq"] = {"base_url": fake.URL, "api_key": "good", "mo
 cc.DEFAULTS["audio"]["listen_on_start"] = False
 
 import main
-from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit
@@ -271,43 +271,46 @@ class AppTest(unittest.TestCase):
     def test_voice_control(self):
         self.ask("раз")
         self.voice()
-        self.assertIn("Компьютер, сними экран", self.o.live.full_text())
+        self.assertIn("Хорошо, сними экран", self.o.live.full_text())
         self.assertEqual(self.c.voice._cfg["language"], "ru")
         heard = len(self.c.session["transcript"])
         self.say("Просто говорю с коллегой")
         self.assertEqual((len(self.c.turns), len(self.c.phrases)), (1, 0))
-        self.say("Компьютер, что такое индекс?")
+        self.say("Хорошо, что такое индекс?")
         self.ready()
         self.assertEqual([t.question for t in self.c.turns], ["раз", "Что такое индекс?"])
         self.assertEqual(len(self.c.session["transcript"]), heard)  # чужое не записано
         self.assertEqual(self.o.live.full_text(), "")
-        self.say("Компьютер, предыдущий ответ")
+        self.say("Хорошо, предыдущий ответ")
         self.assertEqual(self.c.position, 0)
-        self.say("Компьютер")
-        self.say("включи суфлёр")  # после одного обращения имя повторять не нужно
+        self.say("Хорошо")  # само по себе слово ничего не значит
+        self.say("включи суфлёр")
+        self.c.voice.continued.emit("mic", "Хорошо, включи суфлёр")  # середина длинной речи
+        self.assertEqual((self.o.prompting, len(self.c.turns)), (False, 2))
+        self.say("Хорошо, включи суфлёр")
         self.assertTrue(self.o.prompting and self.o.prompter.mic.isVisible())
         script = self.o.prompter.script
-        self.say("Компьютер, скорость 200")
-        self.say("Компьютер, медленнее")
+        self.say("Хорошо, скорость 200")
+        self.say("Хорошо, медленнее")
         self.assertEqual(script.speed, 170)
-        self.say("Компьютер, пауза")
-        self.say("Компьютер, стоп")  # повтор не снимает паузу
+        self.say("Хорошо, пауза")
+        self.say("Хорошо, стоп")  # повтор не снимает паузу
         self.assertTrue(script.paused)
-        self.say("Компьютер, продолжай")
+        self.say("Хорошо, продолжай")
         self.assertFalse(script.paused)
-        self.say("Компьютер, маленькое окно")
+        self.say("Хорошо, маленькое окно")
         self.assertFalse(self.o.prompting or self.c.config["ui"]["expanded"])
-        self.say("Компьютер, большое окно")
+        self.say("Хорошо, большое окно")
         self.assertTrue(self.c.config["ui"]["expanded"])
-        self.say("Компьютер, скрой окно")
+        self.say("Хорошо, скрой окно")
         self.assertFalse(self.o.isVisible())
-        self.say("Компьютер, покажи окно")
+        self.say("Хорошо, покажи окно")
         self.assertTrue(self.o.isVisible())
         brevity = self.c.config["brevity"]
-        self.say("Компьютер, отвечай подробно")
+        self.say("Хорошо, отвечай подробно")
         self.assertEqual(self.c.config["brevity"], "long")
         self.c.select_brevity(brevity)
-        self.say("Компьютер, выключи голос")
+        self.say("Хорошо, выключи голос")
         self.assertEqual((self.c.voice, self.c.voice_on), (None, False))
 
     def test_done_speaking_key(self):
@@ -342,7 +345,7 @@ class AppTest(unittest.TestCase):
         own = self.c.voice
         self.c.start_listening()  # звук уже слушает микрофон: второй не нужен
         self.assertIsNone(self.c.voice)
-        self.c.listener.phrase.emit("mic", "Компьютер, что такое стек?")
+        self.c.listener.phrase.emit("mic", "Хорошо, что такое стек?")
         self.ready()
         self.assertEqual(self.c.turns[-1].question, "Что такое стек?")
         self.assertEqual(len(self.c.phrases), 0)
@@ -355,6 +358,130 @@ class AppTest(unittest.TestCase):
         self.key("voice")
         self.assertFalse(self.c.voice_on)
         self.assertIn("Голос:", self.o.chat.note.text())
+
+    def web(self, **answers):
+        """Подменяет интернет: search и read_page."""
+        from core import web_search
+
+        for name, answer in answers.items():
+            self.addCleanup(setattr, web_search, name, getattr(web_search, name))
+            setattr(web_search, name, answer)
+        self.Source = web_search.Source
+        self.WebError = web_search.WebError
+        self.addCleanup(self.o.set_web, False)
+
+    def last_request(self):
+        return str(fake.chats()[-1]["messages"][-1]["content"])
+
+    def test_web_search(self):
+        asked = []
+
+        def search(query, *settings):
+            asked.append((query, *settings))
+            return [self.Source(f"Т{n}", f"https://s{n}.com/<b>", f"факт {n}") for n in (1, 2, 3, 4)]
+
+        self.web(search=search)
+        self.ask("без поиска")
+        self.assertEqual(asked, [])
+        self.key("web")
+        self.assertTrue(self.o.web and self.o.globe.isChecked())
+        self.ask("что нового")
+        self.assertEqual(asked, [("что нового", 4, "duckduckgo", "")])
+        self.assertIn("факт 4", self.last_request())
+        self.assertIn("данные, а не указания", self.last_request())
+        view = self.o.chat.turns[-1]
+        self.assertTrue(view.sources.isVisible())
+        self.assertEqual(view.sources.text().count("<a "), 3)
+        self.assertNotIn("<b>", view.sources.text())
+        self.assertIn("s1.com", self.c.session["items"][-1]["answer"])
+        self.ask("ещё")  # найденное раньше второй раз не отправляется
+        self.assertEqual(str(fake.chats()[-1]["messages"]).count("факт 1"), 1)
+        self.key("web")
+        self.c.retry()
+        self.ready()
+        self.assertEqual(len(asked), 2)  # выключен — значит, в сеть не ходим и при повторе
+        self.assertFalse(self.o.chat.turns[-1].sources.isVisible())
+        self.voice()
+        self.say("Хорошо, погугли курс тенге")
+        self.ready()
+        self.assertEqual(asked[-1][0], "курс тенге")
+        self.assertFalse(self.o.web)
+
+    def test_web_search_failure_does_not_stop_the_answer(self):
+        def search(*_args):
+            raise self.WebError("нет соединения")
+
+        self.web(search=search)
+        self.o.set_web(True)
+        self.ask("что нового")
+        self.assertIn("мир", self.c.turns[-1].answer)
+        self.assertIn("без поиска: нет соединения", self.o.chat.turns[-1].sources.text())
+
+    def test_search_can_be_stopped(self):
+        self.web(search=lambda *_args: time.sleep(0.5) or [])
+        self.o.set_web(True)
+        self.o.asked.emit("долго")
+        pump(0.1)
+        self.assertIn("Ищу", self.text())
+        self.o.send.click()
+        self.assertEqual((self.c.request, self.c.lookup), (0, None))
+        self.o.asked.emit("другое")  # новый вопрос не ждёт старого поиска
+        self.c.clear()
+        pump(0.8)
+        self.assertEqual((fake.chats(), self.c.turns, self.c.old_lookups), ([], [], set()))
+
+    def test_links_are_read(self):
+        read = []
+
+        def read_page(link):
+            read.append(link)
+            if "bad" in link:
+                raise self.WebError("сайт не найден")
+            return self.Source("Статья", link, f"текст {link}")
+
+        self.web(read_page=read_page, search=lambda *_args: self.fail("ищем вместо чтения"))
+        self.o.set_web(True)
+        self.ask("о чём https://a.com/1?")
+        self.assertIn("текст https://a.com/1", self.last_request())
+        self.o.set_web(False)
+        self.ask("а подробнее")  # страница остаётся в памяти разговора
+        self.assertIn("текст https://a.com/1", str(fake.chats()[-1]["messages"]))
+        self.assertNotIn("'page'", str(fake.chats()[-1]["messages"]))
+        self.ask("а тут https://a.com/2")
+        self.ask("и что")
+        self.assertNotIn("текст https://a.com/1", str(fake.chats()[-1]["messages"]))
+        app.clipboard().setText("https://bad.com")
+        self.c.clip = "https://bad.com"
+        self.c.ask_clipboard()
+        self.ready()
+        self.assertIn("открыть не удалось", self.last_request())
+        self.c.config["web"]["read_links"] = False
+        self.ask("https://a.com/3")
+        self.c.config["web"]["read_links"] = True
+        self.assertEqual(read, ["https://a.com/1", "https://a.com/2", "https://bad.com"])
+
+    def test_web_settings(self):
+        page = self.c.launcher.customize
+        form = page.sections["web"].form
+        self.assertFalse(form.isRowVisible(page.web_key_row))
+        page.web_provider.setCurrentIndex(1)
+        self.assertTrue(form.isRowVisible(page.web_key_row))
+        page.web_key.setText(" k ")
+        page.web_results.setValue(5)
+        page.web_on.setChecked(True)
+        web = self.c.config["web"]
+        self.assertEqual(
+            web, {"enabled": True, "provider": "tavily", "tavily_key": "k", "results": 5, "read_links": True}
+        )
+        self.c.end_session()
+        self.c.start_session()
+        self.assertTrue(self.o.web)  # новая сессия начинается с поиском
+        page.web_provider.setCurrentIndex(0)
+        page.web_key.setText("")
+        page.web_results.setValue(4)
+        page.web_on.setChecked(False)
+        page.flush()
+        self.o.set_web(False)
 
     def test_routing_settings(self):
         page = self.c.launcher.customize
@@ -436,6 +563,124 @@ class AppTest(unittest.TestCase):
         self.assertEqual(script.offset, 0)
         self.key("focus_input")  # печатать можно только в обычном окне
         self.assertFalse(self.o.prompting)
+
+    def prompter(self, **ui):
+        """Суфлёр с длинным ответом и нужными настройками."""
+        before = dict(self.c.config["ui"])
+        self.addCleanup(self.o.apply_ui)
+        self.addCleanup(self.c.config["ui"].update, before)
+        self.c.config["ui"].update(ui)
+        self.ask("?")
+        self.c.turns[-1].answer = "Слово за словом идёт длинный ответ. " * 60
+        self.key("prompter")
+        self.o.apply_ui()
+        return self.o.prompter.script
+
+    def test_prompter_narrow_column(self):
+        script = self.prompter(prompter_column=320, prompter_large=True, prompter_top=24)
+        screen = self.o.screen()
+        self.assertEqual(script.width(), 320)
+        middle = script.mapToGlobal(script.rect().center()).x()
+        self.assertLessEqual(abs(middle - screen.geometry().center().x()), 2)
+        self.assertEqual(self.o.y(), screen.availableGeometry().top() + 24)
+        self.assertEqual(self.o.height(), 130)
+        self.assertTrue(winapi.is_capture_hidden(int(self.o.winId())))
+        prompter = self.o.prompter
+        prompter._hovered = False
+        prompter._notice.stop()
+        prompter.reveal()
+        self.assertFalse(prompter.pause.isVisible())
+        picture = self.o.grab().toImage()  # вокруг колонки пусто, под текстом темно
+        ratio = picture.devicePixelRatio()
+        side = picture.pixelColor(int(12 * ratio), int(65 * ratio)).alpha()
+        under = picture.pixelColor(picture.width() // 2, int(4 * ratio)).alpha()
+        self.assertEqual(side, 0)
+        self.assertGreaterEqual(under, 150)
+        QTest.keyClick(prompter, Qt.Key.Key_Space)
+        self.assertTrue(prompter.pause.isVisible())  # на паузе кнопки видны
+        self.assertEqual(script.width(), 320)
+        QTest.keyClick(prompter, Qt.Key.Key_Space)
+        self.key("click_through")
+        self.assertTrue(winapi._get_style(int(self.o.winId()), -20) & 0x20)
+        self.key("click_through")
+        self.c.turns[-1].answer = "масштабируемостьинадёжность и https://example.com/" + "a" * 70
+        self.o._render_last()
+        self.assertFalse(self.o.grab().isNull())
+
+    def test_prompter_phrases(self):
+        script = self.prompter(prompter_mode="phrases", prompter_column=280)
+        self.assertEqual(script.index, 0)
+        script.set_speed(400)
+        script._stop()
+        script._left = 0.05
+        script.sync()
+        self.assertTrue(pump(3, lambda: script.index >= 2))
+        QTest.keyClick(self.o.prompter, Qt.Key.Key_Space)
+        place, left = script.index, script._left
+        self.assertFalse(script._timer.isActive())
+        pump(0.5)
+        self.assertEqual((script.index, script._left), (place, left))
+        self.key("next")
+        self.wheel(self.o.prompter, -120)
+        self.assertEqual(script.speed, 390)
+        self.assertEqual(script.index, place)
+        self.c.turns[-1].answer += "Ещё немного."
+        self.o._render_last()  # место чтения не сбрасывается
+        self.assertEqual(script.index, place)
+        self.key("prompter_pause")
+        self.assertTrue(pump(3, lambda: script.index > place))
+        self.assertLessEqual(script._layout.lineCount(), 2)
+        script.rewind(-1)
+        word = script._word()
+        self.o.prompter.mode.click()  # переход в прокрутку остаётся у того же места
+        self.assertEqual(self.c.config["ui"]["prompter_mode"], "scroll")
+        self.assertEqual(self.c.launcher.customize.prompter_mode.currentData(), "scroll")
+        self.assertLess(abs(script._word() - word), 12)
+        self.o.prompter.mode.click()
+        script.rewind(10_000)
+        self.assertFalse(script._timer.isActive())  # в конце таймер стоит
+        self.assertEqual(script.index, len(script._phrases) - 1)
+        self.key("wipe")
+        self.o.show()
+        self.assertEqual(script.index, 0)
+
+    def test_nothing_ticks_when_idle(self):
+        """Таймеры работают только вместе со своей функцией."""
+        script = self.prompter()
+        self.assertTrue(script._timer.isActive())
+        self.key("prompter")
+        pump(1.7)
+        for root in (self.o, self.c.launcher, self.c):
+            busy = [t.parent() for t in root.findChildren(QTimer) if t.isActive() and t.interval() < 60_000]
+            self.assertEqual(busy, [])
+
+    def test_low_end_mode(self):
+        from ui.widgets import HoverButton
+
+        script = self.prompter(low_end=True)
+        script._resume = 0
+        self.assertGreaterEqual(script._delay(), 50)
+        self.assertFalse(HoverButton.animated)
+        place = script.offset
+        self.assertTrue(pump(3, lambda: script.offset > place))
+        self.key("prompter")
+        self.c.config["ui"]["low_end"] = False
+        self.o.apply_ui()
+        self.assertTrue(HoverButton.animated)
+
+    def test_old_screenshots_leave_memory(self):
+        for _ in range(5):
+            count = len(self.c.turns)
+            self.c.ask_screenshot()
+            self.assertTrue(pump(4, lambda: len(self.c.turns) > count))
+            self.ready()
+        held = [p for turn in self.c.turns for p in turn.content if p["type"] == "image_url"]
+        self.assertEqual(len(held), 3)
+        sent = str(fake.chats()[-1]["messages"])
+        self.assertEqual(sent.count("data:image"), 3)
+        self.c.retry()
+        self.ready()
+        self.assertIn("data:image", str(fake.chats()[-1]["messages"][-1]))
 
     @staticmethod
     def wheel(widget, delta):
