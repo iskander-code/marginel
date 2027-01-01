@@ -150,6 +150,7 @@ class Overlay(QWidget):
         self.scholar = False    # перед ответом искать статьи
         self._home = None       # монитор, на котором было обычное окно
         self._glass = MAX_OPACITY
+        self._look: tuple = ()  # для какого вида собран стиль
         self._limit = 440
         self._position = ""
         self._model = ""
@@ -352,13 +353,15 @@ class Overlay(QWidget):
         size = int(self.ui["font_size"])
         if masked:
             size = max(7, size - 3)
-        self.setStyleSheet(theme.overlay_qss(masked, size))
-        font = QFont()
-        font.setFamilies(theme.SANS)
-        font.setPointSize(size)
-        self.chat.renderer.masked = masked
-        self.chat.renderer.code_size = max(7, size - 2)
-        self.chat.set_look(font, theme.answer_css(size, masked), masked)
+        if (masked, size) != self._look:  # пересборка стиля подвешивает окно на сотни миллисекунд
+            self._look = masked, size
+            self.setStyleSheet(theme.overlay_qss(masked, size))
+            font = QFont()
+            font.setFamilies(theme.SANS)
+            font.setPointSize(size)
+            self.chat.renderer.masked = masked
+            self.chat.renderer.code_size = max(7, size - 2)
+            self.chat.set_look(font, theme.answer_css(size, masked), masked)
         self._paint_icons()
         self.set_opacity(self.ui["opacity"])
         self.prompter.renderer.masked = masked

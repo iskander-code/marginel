@@ -51,28 +51,19 @@ class Handler(BaseHTTPRequestHandler):
         """Каталоги статей. Слово в запросе выбирает поведение."""
         address = urlsplit(self.path)
         asked = dict(parse_qsl(address.query))
-        name, query = address.path.removeprefix("/papers/"), asked.get("search") or asked.get("query") or asked["q"]
+        name, query = address.path.removeprefix("/papers/"), asked.get("search") or asked.get("query")
         seen.append((name, asked))
         if "limit" in query or name == "semantic" and "one" in query:
             return self.reply(429, "{}")
         if "html" in query:
             return self.reply(200, "<html>")
         if "odd" in query:
-            return self.reply(200, '{"results": [1], "data": [1], "organic_results": [1]}')
+            return self.reply(200, '{"results": [1], "data": [1]}')
         if "slow" in query:
             time.sleep(1.5)
         if "nothing" in query:
             return self.reply(200, "{}")
-        if name == "google":
-            if asked["api_key"] != "good":
-                return self.reply(401, "{}")
-            found = {"organic_results": [{
-                "title": "Sleep [review]", "link": "https://x.org/1", "snippet": "About sleep",
-                "publication_info": {"summary": "J Smith, A Lee - Nature, 2024 - nature.com"},
-                "inline_links": {"cited_by": {"total": 7}},
-                "resources": [{"file_format": "PDF", "link": "https://x.org/1.pdf"}],
-            }]}
-        elif name == "openalex":
+        if name == "openalex":
             found = {"results": [{
                 "doi": "https://doi.org/10.1/sleep", "display_name": "Sleep and <i>memory</i>",
                 "publication_year": 2024, "cited_by_count": 12, "type": "article",

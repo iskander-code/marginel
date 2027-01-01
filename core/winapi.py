@@ -157,11 +157,6 @@ def default_audio_id(capture: bool = False) -> str:
         _method(enumerator, 2)()
 
 
-def message(title: str, text: str) -> None:
-    """Обычное окно Windows: нужно, когда своё ещё не открыто."""
-    ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
-
-
 _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 _kernel.CreateMutexW.restype = _kernel.OpenMutexW.restype = wintypes.HANDLE
 _kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]

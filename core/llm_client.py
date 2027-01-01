@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import re
 import threading
 import time
 from urllib.parse import urlsplit
@@ -60,7 +61,7 @@ def _headers(api_key: str) -> dict[str, str]:
     key = api_key.strip()
     if not key:
         return {}
-    if not key.isascii():
+    if re.search(r"[^\x21-\x7e]", key):  # пробел или перенос строки внутри тоже не годится
         raise ApiError(t("В API-ключе есть недопустимые символы. Скопируйте его заново."))
     return {"Authorization": f"Bearer {key}"}
 

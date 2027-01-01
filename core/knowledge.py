@@ -7,13 +7,14 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import tempfile
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
-from core import scan
+from core import pdf_aes, scan
 from core.i18n import t
 
 EXTENSIONS = (".pdf", ".docx", ".txt", ".md")
@@ -65,21 +66,45 @@ class Document:
         return [self.window(index) for index in range(len(self.chunks))]
 
 
+def _scan(path: Path, reader, pages: list[int]) -> dict[int, str]:
+    """Зашифрованный файл Windows может не открыть: ей достаётся временная копия без шифра."""
+    if not reader.is_encrypted:
+        return scan.read_pages(path, pages)
+    from pypdf import PdfWriter
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        copy = Path(folder) / "scan.pdf"
+        PdfWriter(clone_from=reader).write(copy)
+        return scan.read_pages(copy, pages)
+
+
 def _read_pdf(path: Path) -> tuple[str, str]:
     try:
         from pypdf import PdfReader
+        from pypdf.errors import DependencyError
     except ImportError:
         raise ValueError(t("для PDF установите pypdf")) from None
-    reader = PdfReader(path)
-    if reader.is_encrypted and not reader.decrypt(""):
-        raise ValueError(t("PDF защищён паролем"))
-    pages = [(page.extract_text() or "").strip() for page in reader.pages]
+    try:
+        pdf_aes.install()
+    except (ImportError, AttributeError):
+        pass  # другая версия pypdf: такие файлы прочитает распознавание
+    try:
+        reader = PdfReader(path)
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise ValueError(t("PDF защищён паролем"))
+        pages = [(page.extract_text() or "").strip() for page in reader.pages]
+    except DependencyError:
+        # Незнакомый шифр. Часть таких файлов Windows открывает сама.
+        found = scan.read_pages(path, [])
+        full = len(found) < scan.MAX_PAGES
+        note = t("скан") if full else t("скан, первые {0} страниц", scan.MAX_PAGES)
+        return "\n\n".join(found[number] for number in sorted(found)), note
     # Страница почти без текста — это картинка: её читает распознавание Windows.
     images = [number for number, text in enumerate(pages) if len(text) < 20]
     note = ""
     if images:
         try:
-            for number, text in scan.read_pages(path, images).items():
+            for number, text in _scan(path, reader, images).items():
                 pages[number] = max(text, pages[number], key=len)
             note = t("скан")
             if len(images) > scan.MAX_PAGES:
@@ -179,8 +204,10 @@ def load(path: str) -> Document:
         document.digest = hashlib.sha256(source.read_bytes()).hexdigest()
     except FileNotFoundError:
         document.error = t("файл не найден")
-    except Exception as exc:  # повреждённый PDF может дать любую ошибку
-        document.error = str(exc) or type(exc).__name__
+    except OSError:
+        document.error = t("файл занят или к нему нет доступа")
+    except Exception as exc:  # повреждённый PDF может дать любую ошибку, и по-английски
+        document.error = str(exc) if type(exc) is ValueError else t("файл повреждён или не читается")
     return document
 
 

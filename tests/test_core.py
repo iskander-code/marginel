@@ -19,7 +19,7 @@ import fake_server as fake
 import numpy as np
 from PyQt6.QtCore import QCoreApplication
 
-from core import follow, history, i18n, knowledge, llm_client, rag, updates, voice
+from core import follow, history, i18n, knowledge, llm_client, pdf_aes, rag, scan, updates, voice
 from core import scholar_search as scholar
 from core import web_search as web
 from core.audio_listener import PhraseDetector
@@ -75,6 +75,19 @@ class ConfigTest(Files):
                 config.full_prompt()
                 config.routes()
                 self.assertEqual(config.save(), "")
+
+    def test_wrong_types_are_repaired(self):
+        config = self.load({
+            "version": 4, "providers": {"Мой": 5}, "hotkeys": {"web": 7, "лишнее": 5},
+            "web": {"results": 4.5}, "scholar": {"results": 3.2, "provider": "google", "serpapi_key": "k"}, "request_timeout": 30.7,
+            "audio": {"context_phrases": 3.6, "silence_seconds": 1.5},
+        })
+        self.assertNotIn("Мой", config["providers"])
+        self.assertEqual(config["hotkeys"], DEFAULTS["hotkeys"])
+        counts = (config["web"]["results"], config["scholar"]["results"], config["audio"]["context_phrases"])
+        self.assertEqual([type(n) for n in counts], [int] * 3)
+        self.assertEqual(config["audio"]["silence_seconds"], 1.5)
+        self.assertEqual(config["scholar"], DEFAULTS["scholar"] | {"results": 3})  # каталог убран в 2.1.1
 
     def test_broken_file_is_kept(self):
         for _ in range(2):
@@ -319,7 +332,6 @@ class ScholarTest(unittest.TestCase):
         site = fake.URL.removesuffix("/v1") + "/papers"
         for name in ("openalex", "semantic"):
             self.patch(f"{name.upper()}_URL", f"{site}/{name}")
-        self.patch("SERPAPI_URL", f"{site}/google")
         fake.seen.clear()
 
     def patch(self, name, value):
@@ -340,22 +352,16 @@ class ScholarTest(unittest.TestCase):
         self.assertEqual(first.google, "https://scholar.google.com/scholar?q=Sleep+and+memory")
         self.assertEqual(len(scholar.search("one", 3)), 2)  # второй каталог отказал
 
-    def test_years_and_google(self):
+    def test_years(self):
         scholar.search("sleep", 3, recent=True)
         asked = dict(fake.seen)
         self.assertRegex(asked["openalex"]["filter"], r"^from_publication_date:20\d\d-01-01$")
         self.assertRegex(asked["semantic"]["year"], r"^20\d\d-$")
-        paper = scholar.search("sleep", 3, "google", "good")[0]
-        self.assertEqual((paper.authors, paper.venue, paper.year, paper.citations, paper.pdf),
-                         (("J Smith", "A Lee"), "Nature", 2024, 7, "https://x.org/1.pdf"))
 
     def test_soft_errors(self):
         for query, error in (("limit", "лимит"), ("html", "ошибкой"), ("odd", "непонятный")):
             with self.assertRaisesRegex(scholar.ScholarError, error):
                 scholar.search(query)
-        for key, error in (("", "не указан"), ("bad", "не принят")):
-            with self.assertRaisesRegex(scholar.ScholarError, error):
-                scholar.search("sleep", 3, "google", key)
         self.assertEqual(scholar.search("nothing"), [])
         self.assertIn("не называй", scholar.context([]))
         self.patch("TIMEOUT", 0.3)
@@ -363,6 +369,10 @@ class ScholarTest(unittest.TestCase):
         with self.assertRaisesRegex(scholar.ScholarError, "вовремя"):
             scholar.search("slow")
         self.assertLess(time.monotonic() - started, 1.2)
+
+    def test_abstract_keeps_comparisons(self):
+        text = scholar._clean("<i>In vivo</i> p < 0.05 and r > 0.3 <jats:p>end</jats:p>")
+        self.assertEqual(text, "In vivo p < 0.05 and r > 0.3 end")
 
     def test_citations(self):
         paper = scholar.Paper(
@@ -492,6 +502,11 @@ class LLMTest(unittest.TestCase):
         self.assertIn("429", text)
         self.assertIn("502", text)
 
+    def test_key_with_a_gap(self):
+        for key in ("good\nkey", "good key"):
+            with self.assertRaisesRegex(ApiError, "недопустимые символы"):
+                fetch_models(fake.URL, key)
+
     def test_bad_address_and_key(self):
         for url in ("http://[bad", "ftp://x", "", "http://a:xx"):
             with self.subTest(url=url), self.assertRaises(ApiError):
@@ -574,6 +589,81 @@ class KnowledgeTest(Files):
         self.assertIn("14 days", docs[1].text)
         self.assertTrue(all(d.error for d in docs[2:]))
         self.assertIn("14 days", knowledge.KnowledgeBase(docs).context("что угодно"))
+
+    def test_damaged_files_are_explained(self):
+        whole = (Path(__file__).parent / "scan.pdf").read_bytes()
+        files = {
+            "empty.pdf": b"", "junk.pdf": b"junk" * 50, "cut.pdf": whole[:len(whole) // 2],
+            "head.pdf": b"%PDF-1.4\n", "odd.txt": b"\xff\xfea", "empty.docx": b"", "empty.txt": b"",
+        }
+        for name, data in files.items():
+            (self.dir / name).write_bytes(data)
+        (self.dir / "folder.txt").mkdir()
+        for name in (*files, "folder.txt", "missing.pdf"):
+            with self.subTest(name):
+                error = knowledge.load(str(self.dir / name)).error
+                self.assertRegex(error, "[а-я]")
+                self.assertNotRegex(error, "[A-Za-z]{3}")
+
+    def test_pdf_with_unsupported_cipher_goes_to_windows(self):
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.errors import DependencyError
+
+        source = Path(__file__).parent / "scan.pdf"
+        for name, password in (("free.pdf", ""), ("locked.pdf", "secret")):
+            writer = PdfWriter(clone_from=source)
+            writer.encrypt(password, "owner", algorithm="RC4-128")
+            writer.write(self.dir / name)
+        with mock.patch.object(PdfReader, "decrypt", side_effect=DependencyError("AES")):
+            free, locked = (knowledge.load(str(self.dir / n)) for n in ("free.pdf", "locked.pdf"))
+        self.assertIn("Срок возврата товара", free.text)
+        self.assertEqual((free.error, free.note), ("", "скан"))
+        self.assertEqual(locked.error, "PDF защищён паролем")
+
+    def test_protected_pdf(self):
+        from pypdf import PdfWriter
+
+        key, block = bytes(range(32)), bytes.fromhex("00112233445566778899aabbccddeeff")
+        self.assertEqual(pdf_aes.ecb_encrypt(key, block).hex(), "8ea2b7ca516745bfeafc49904b496089")  # FIPS 197
+        self.assertEqual(pdf_aes.ecb_decrypt(key, pdf_aes.ecb_encrypt(key, block)), block)
+        (self.dir / "text.pdf").write_bytes(pdf("Refund in 14 days, as agreed by both sides"))
+        pdf_aes.install()
+        for cipher in ("AES-128", "AES-256"):
+            for password in ("", "secret"):
+                with self.subTest(cipher=cipher, password=password):
+                    writer = PdfWriter(clone_from=self.dir / "text.pdf")
+                    writer.encrypt(password, "owner", algorithm=cipher)
+                    writer.write(self.dir / "closed.pdf")
+                    found = knowledge.load(str(self.dir / "closed.pdf"))
+                    self.assertEqual(found.error, "PDF защищён паролем" if password else "")
+                    self.assertEqual("Refund in 14 days" in found.text, not password)
+        writer = PdfWriter(clone_from=Path(__file__).parent / "scan.pdf")
+        writer.encrypt("", "owner", algorithm="AES-256")
+        writer.write(self.dir / "scan.pdf")
+        found = knowledge.load(str(self.dir / "scan.pdf"))
+        self.assertEqual((found.error, found.note), ("", "скан"))
+        self.assertIn("Срок возврата товара", found.text)
+
+    def test_scan_stops_with_the_program(self):
+        source, errors = Path(__file__).parent / "scan.pdf", []
+        self.addCleanup(scan._closed.clear)
+
+        def work():
+            try:
+                scan.read_pages(source, [0] * 60)
+            except ValueError as exc:
+                errors.append(str(exc))
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        end = time.monotonic() + 5
+        while not scan._running and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(scan._running)
+        scan.stop()
+        thread.join(3)
+        self.assertFalse(thread.is_alive() or scan._running)
+        self.assertEqual(len(errors), 1)
 
     def test_docx(self):
         w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'

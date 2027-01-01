@@ -62,7 +62,6 @@ KEY_PAGES = {  # где получить ключ
     "Groq": "https://console.groq.com/keys",
 }
 TAVILY_PAGE = "https://app.tavily.com"
-SERPAPI_PAGE = "https://serpapi.com/manage-api-key"
 
 
 class Note(QLabel):
@@ -118,7 +117,6 @@ class CustomizePage(Page):
         self._sync_spares()
         self._sync_sound()
         self._sync_web()
-        self._sync_scholar()
         self._sync_materials()
         self._loading = False
 
@@ -585,12 +583,7 @@ class CustomizePage(Page):
         for value, title in CATALOGS.items():
             self.scholar_provider.addItem(title, value)
         self.scholar_provider.setCurrentIndex(self.scholar_provider.findData(scholar["provider"]))
-        self.scholar_provider.currentIndexChanged.connect(self._sync_scholar)
-        self.scholar_key = self._line(scholar["serpapi_key"], secret=True)
-        self.scholar_key.setPlaceholderText(t("Вставьте ключ"))
-        get = Button(t("Получить ключ"))
-        get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SERPAPI_PAGE)))
-        self.scholar_key_row = self._beside(self.scholar_key, get)
+        self.scholar_provider.currentIndexChanged.connect(self._touch)
         self.scholar_results = self._spin(QSpinBox(minimum=3, maximum=5), scholar["results"])
         self.scholar_years = Combo()
         self.scholar_years.addItem(t("Все"), False)
@@ -599,15 +592,9 @@ class CustomizePage(Page):
         self.scholar_years.currentIndexChanged.connect(self._touch)
         card.row("", self.scholar_on)
         card.row(t("Каталог"), self.scholar_provider)
-        card.row("API Key", self.scholar_key_row)
         card.row(t("Статей"), self.scholar_results)
         card.row(t("Годы"), self.scholar_years)
         return card
-
-    def _sync_scholar(self, *_args) -> None:
-        form = self.sections["scholar"].form
-        form.setRowVisible(self.scholar_key_row, self.scholar_provider.currentData() == "google")
-        self._touch()
 
     def _materials_card(self) -> Card:
         chosen = self.config["materials"]
@@ -788,7 +775,7 @@ class CustomizePage(Page):
         )
         config["scholar"].update(
             enabled=self.scholar_on.isChecked(), provider=self.scholar_provider.currentData(),
-            serpapi_key=self.scholar_key.text().strip(), results=self.scholar_results.value(),
+            results=self.scholar_results.value(),
             recent=self.scholar_years.currentData(),
         )
         config["materials"].update(
@@ -907,8 +894,14 @@ class CustomizePage(Page):
         self._touch()
 
     def _set_hotkey(self, action: str, combo: str) -> None:
+        def same(used: str) -> bool:
+            try:
+                return parse_hotkey(used) == parse_hotkey(combo)
+            except ValueError:  # config.json правили вручную
+                return False
+
         for other, used in self.config["hotkeys"].items():
-            if other != action and parse_hotkey(used) == parse_hotkey(combo):
+            if other != action and same(used):
                 title = t(HOTKEY_TITLES.get(other, other))
                 self.hotkey_note.setText(t("Это сочетание уже занято: «{0}».", title))
                 return

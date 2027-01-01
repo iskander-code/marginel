@@ -9,6 +9,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from core import i18n
 from core.i18n import t
 
 MAX_PAGES = 60
+WRONG_PASSWORD = 1323  # код ошибки Windows
+_running: set[subprocess.Popen] = set()
+_closed = threading.Event()
 WIDTH = 2000  # точек по ширине страницы: мельче текст теряется, крупнее — медленнее
 
 
@@ -26,15 +30,14 @@ def _command() -> list[str]:
 
 
 def read_pages(path: Path, pages: list[int]) -> dict[int, str]:
-    """Распознаёт страницы PDF с указанными номерами (с нуля). Запускать в фоне."""
+    """Распознаёт страницы PDF с указанными номерами (с нуля), без номеров — все подряд.
+
+    Запускать в фоне.
+    """
     pages = pages[:MAX_PAGES]
     try:
-        done = subprocess.run(
-            [*_command(), str(path), json.dumps(pages)],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=30 + 5 * len(pages),
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        result = json.loads(done.stdout.decode("utf-8"))
+        output = _run(path, pages, 30 + 5 * (len(pages) or MAX_PAGES))
+        result = json.loads(output.decode("utf-8"))
     except subprocess.TimeoutExpired:
         raise ValueError(t("скан распознаётся слишком долго")) from None
     except (OSError, ValueError):
@@ -42,6 +45,30 @@ def read_pages(path: Path, pages: list[int]) -> dict[int, str]:
     if "error" in result:
         raise ValueError(t(result["error"]))
     return {int(number): text for number, text in result.items()}
+
+
+def _run(path: Path, pages: list[int], timeout: float) -> bytes:
+    if _closed.is_set():
+        raise OSError
+    process = subprocess.Popen(
+        [*_command(), str(path), json.dumps(pages)], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    _running.add(process)
+    try:
+        return process.communicate(timeout=timeout)[0]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        _running.discard(process)
+
+
+def stop() -> None:
+    """Программа закрывается. Оставшийся процесс держал бы её файлы и мешал обновлению."""
+    _closed.set()
+    for process in list(_running):
+        process.kill()
 
 
 def _recognize_pages(path: Path, pages: list[int]) -> dict[int, str]:
@@ -60,9 +87,14 @@ def _recognize_pages(path: Path, pages: list[int]) -> dict[int, str]:
         await writer.store_async()
         writer.detach_stream()
         source.seek(0)
-        document = await PdfDocument.load_from_stream_async(source)
+        try:
+            document = await PdfDocument.load_from_stream_async(source)
+        except OSError as exc:
+            if (exc.winerror or 0) & 0xFFFF == WRONG_PASSWORD:
+                raise ValueError(t("PDF защищён паролем")) from None
+            raise
         result = {}
-        for number in pages:
+        for number in pages or range(min(document.page_count, MAX_PAGES)):
             page = document.get_page(number)
             options = PdfPageRenderOptions()
             options.destination_width = WIDTH

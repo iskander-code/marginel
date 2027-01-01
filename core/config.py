@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -146,8 +146,7 @@ DEFAULTS: dict = {
     },
     "scholar": {
         "enabled": False,  # включён ли научный поиск в начале сессии
-        "provider": "open",  # open | openalex | semantic | google
-        "serpapi_key": "",
+        "provider": "open",  # open | openalex | semantic
         "results": 4,
         "recent": False,  # только за последние 5 лет
     },
@@ -272,7 +271,8 @@ def _merge(base: dict, extra: dict) -> dict:
                 and not isinstance(value, bool)
                 and math.isfinite(value)
             ):
-                base[key] = value
+                # Число фрагментов или секунд должно остаться целым: 4.5 сломало бы срез списка.
+                base[key] = round(value) if isinstance(default, int) else value
         elif default is None or isinstance(value, type(default)):
             base[key] = value
     return base
@@ -361,6 +361,10 @@ class Config:
 
     def _repair(self) -> None:
         data = self.data
+        for name in [n for n, item in data["providers"].items() if not isinstance(item, dict)]:
+            del data["providers"][name]
+        for name in [n for n, combo in data["hotkeys"].items() if not isinstance(combo, str)]:
+            del data["hotkeys"][name]
         for item in data["providers"].values():
             for field in ("base_url", "api_key", "model"):
                 if not isinstance(item.get(field), str):
@@ -398,7 +402,8 @@ class Config:
         if ui["prompter_column"]:
             low, high = PROMPTER_COLUMN
             ui["prompter_column"] = max(low, min(high, ui["prompter_column"]))
-        if data["scholar"]["provider"] not in ("open", "openalex", "semantic", "google"):
+        data["scholar"].pop("serpapi_key", None)  # этого каталога больше нет
+        if data["scholar"]["provider"] not in ("open", "openalex", "semantic"):
             data["scholar"]["provider"] = DEFAULTS["scholar"]["provider"]
         if data["materials"]["embed_provider"] not in data["providers"]:
             data["materials"]["embed_provider"] = ""

@@ -1,4 +1,4 @@
-"""Научный поиск: OpenAlex, Semantic Scholar или Google Scholar через SerpAPI.
+"""Научный поиск: OpenAlex и Semantic Scholar, оба без ключа.
 
 Все функции блокирующие — запускать в фоне.
 """
@@ -22,11 +22,9 @@ PROVIDERS = {
     "open": "OpenAlex + Semantic Scholar",
     "openalex": "OpenAlex",
     "semantic": "Semantic Scholar",
-    "google": "Google Scholar (SerpAPI)",
 }
 OPENALEX_URL = "https://api.openalex.org/works"
 SEMANTIC_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
-SERPAPI_URL = "https://serpapi.com/search.json"
 TIMEOUT = 6            # секунд на один запрос
 ABSTRACT_CHARS = 1200
 QUERY_WORDS = 12
@@ -91,7 +89,7 @@ def _get(url: str, params: dict) -> dict:
         raise ScholarError(t("нет соединения")) from None
     code = response.status_code
     if code in (401, 403):
-        raise ScholarError(t("ключ SerpAPI не принят") if url == SERPAPI_URL else t("каталог отказал в доступе"))
+        raise ScholarError(t("каталог отказал в доступе"))
     if code == 429:
         raise ScholarError(t("лимит запросов исчерпан"))
     try:
@@ -112,10 +110,10 @@ def _number(value) -> int:
 
 
 def _clean(text) -> str:
-    return " ".join(re.sub(r"<[^>]{1,40}>", "", str(text or "")).split())
+    return " ".join(re.sub(r"</?[A-Za-z][^<>]{0,40}>", "", str(text or "")).split())
 
 
-def _openalex(query: str, count: int, since: int, _key: str) -> list[Paper]:
+def _openalex(query: str, count: int, since: int) -> list[Paper]:
     params = {
         "search": query, "per-page": count,
         "select": "doi,display_name,publication_year,cited_by_count,authorships,"
@@ -147,7 +145,7 @@ def _openalex(query: str, count: int, since: int, _key: str) -> list[Paper]:
     return papers
 
 
-def _semantic(query: str, count: int, since: int, _key: str) -> list[Paper]:
+def _semantic(query: str, count: int, since: int) -> list[Paper]:
     params = {
         "query": query, "limit": count,
         "fields": "title,authors,year,venue,citationCount,abstract,externalIds,openAccessPdf,url,"
@@ -173,41 +171,12 @@ def _semantic(query: str, count: int, since: int, _key: str) -> list[Paper]:
     return papers
 
 
-def _google(query: str, count: int, since: int, key: str) -> list[Paper]:
-    if not key.strip():
-        raise ScholarError(t("не указан ключ SerpAPI"))
-    params = {"engine": "google_scholar", "q": query, "num": count, "api_key": key.strip()}
-    if since:
-        params["as_ylo"] = since
-    papers = []
-    for item in _get(SERPAPI_URL, params).get("organic_results") or []:
-        about = item.get("publication_info") or {}
-        # «J Smith, A Lee - Nature, 2024 - nature.com»
-        parts = _clean(about.get("summary")).split(" - ")
-        year = re.search(r"\b(19|20)\d\d\b", " ".join(parts[1:]))
-        names = [a.get("name") for a in about.get("authors") or []] or parts[0].split(", ")
-        files = [
-            _web(r.get("link")) for r in item.get("resources") or [] if r.get("file_format") == "PDF"
-        ]
-        papers.append(Paper(
-            title=_clean(item.get("title")),
-            authors=tuple(filter(None, (_clean(n).strip("… ") for n in names))),
-            year=int(year.group()) if year else 0,
-            venue=re.sub(r",?\s*\b(19|20)\d\d\b", "", parts[1]).strip("… ") if len(parts) > 2 else "",
-            citations=_number(((item.get("inline_links") or {}).get("cited_by") or {}).get("total")),
-            abstract=_clean(item.get("snippet")),
-            pdf=next(iter(files), ""),
-            url=_web(item.get("link")),
-        ))
-    return papers
+SEARCHERS = {"openalex": _openalex, "semantic": _semantic}
 
 
-SEARCHERS = {"openalex": _openalex, "semantic": _semantic, "google": _google}
-
-
-def _ask(name: str, query: str, count: int, since: int, key: str) -> list[Paper]:
+def _ask(name: str, query: str, count: int, since: int) -> list[Paper]:
     try:
-        return SEARCHERS[name](query, count, since, key)
+        return SEARCHERS[name](query, count, since)
     except ScholarError:
         raise
     except Exception as exc:  # каталог прислал что-то неожиданное
@@ -216,7 +185,7 @@ def _ask(name: str, query: str, count: int, since: int, key: str) -> list[Paper]
 
 
 def search(
-    query: str, max_results: int = 4, provider: str = "open", key: str = "", recent: bool = False,
+    query: str, max_results: int = 4, provider: str = "open", recent: bool = False,
 ) -> list[Paper]:
     """Статьи с готовыми подписями. Пустой список: ничего не нашлось."""
     query = keywords(query)
@@ -224,21 +193,21 @@ def search(
         return []
     since = date.today().year - RECENT_YEARS + 1 if recent else 0
     names = ("openalex", "semantic") if provider == "open" else (provider,)
-    found = _search_all(names, query, max_results, since, key)
+    found = _search_all(names, query, max_results, since)
     words = query.split()
     if not found and len(words) > 5:  # каталоги ищут все слова сразу: оставляем самые весомые
         longest = set(sorted(words, key=len, reverse=True)[:4])
-        found = _search_all(names[:1], " ".join(w for w in words if w in longest), max_results, since, key)
+        found = _search_all(names[:1], " ".join(w for w in words if w in longest), max_results, since)
     return labelled(found[:max_results])
 
 
-def _search_all(names, query, count, since, key) -> list[Paper]:
+def _search_all(names, query, count, since) -> list[Paper]:
     """Спрашивает каталоги одновременно. Ошибка — только если не ответил ни один."""
     results: dict[str, list[Paper] | ScholarError] = {}
 
     def work(name: str) -> None:
         try:
-            results[name] = _ask(name, query, count, since, key)
+            results[name] = _ask(name, query, count, since)
         except ScholarError as exc:
             results[name] = exc
 

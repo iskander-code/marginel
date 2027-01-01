@@ -62,7 +62,7 @@ class Lookup(QThread):
         if n.papers:
             s = n.scholar
             jobs.append(("papers", lambda: scholar_search.search(
-                n.papers, s["results"], s["provider"], s["serpapi_key"], s["recent"]), limit))
+                n.papers, s["results"], s["provider"], s["recent"]), limit))
         if n.materials:
             jobs.append(("vector", lambda: rag.embed(n.embed, [n.materials], rag.QUERY_TIMEOUT)[0],
                          min(limit, rag.QUERY_TIMEOUT + 0.5)))

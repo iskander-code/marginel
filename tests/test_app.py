@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
 
@@ -203,7 +204,7 @@ class AppTest(unittest.TestCase):
         self.c._show_next_model()
 
     def shot(self):
-        self.c.shot_ready.emit(self.c.session, "data:image/jpeg;base64,AA==", "", True)
+        self.c.shot_ready.emit(self.c._talk, "data:image/jpeg;base64,AA==", "", True)
         self.ready()
 
     def test_model_is_picked_for_the_task(self):
@@ -518,7 +519,7 @@ class AppTest(unittest.TestCase):
         self.key("scholar")
         self.assertTrue(self.o.scholar and self.o.cap.isChecked())
         self.ask("как сон влияет на память")
-        self.assertEqual(self.asked, [("как сон влияет на память", 4, "open", "", False)])
+        self.assertEqual(self.asked, [("как сон влияет на память", 4, "open", False)])
         self.assertIn("[Smith et al., 2024] Sleep", self.last_request())
         self.assertIn("не придумывай", self.last_request())
         view = self.o.chat.turns[-1]
@@ -567,17 +568,12 @@ class AppTest(unittest.TestCase):
 
     def test_scholar_settings(self):
         page = self.c.launcher.customize
-        form = page.sections["scholar"].form
-        self.assertFalse(form.isRowVisible(page.scholar_key_row))
-        page.scholar_provider.setCurrentIndex(3)
-        self.assertTrue(form.isRowVisible(page.scholar_key_row))
-        page.scholar_key.setText(" k ")
+        page.scholar_provider.setCurrentIndex(2)
         page.scholar_years.setCurrentIndex(1)
         page.scholar_results.setValue(5)
         self.assertEqual(self.c.config["scholar"], {
-            "enabled": False, "provider": "google", "serpapi_key": "k", "results": 5, "recent": True})
+            "enabled": False, "provider": "semantic", "results": 5, "recent": True})
         page.scholar_provider.setCurrentIndex(0)
-        page.scholar_key.setText("")
         page.scholar_years.setCurrentIndex(0)
         page.scholar_results.setValue(4)
         page.flush()
@@ -703,6 +699,25 @@ class AppTest(unittest.TestCase):
         self.assertTrue(pump(2, lambda: script.index > 4))
         self.assertGreaterEqual(script.reading, 26)
         self.key("prompter_follow")
+
+    def test_reading_aloud_is_not_a_question(self):
+        c = self.c
+        self.ask("q")
+        c.turns[-1].answer = "Индекс ускоряет поиск нужных строк, но немного замедляет запись новых данных."
+        self.o.toggle_prompter()
+        self.o._feed_prompter()
+        audio = dict(c.config["audio"])
+        self.addCleanup(c.config["audio"].update, audio)
+        c.config["audio"].update(source="mic", auto_answer=True)
+        c.follower = object()
+        try:
+            c._hear("mic", "индекс ускоряет поиск нужных строк")
+            self.assertEqual((len(c.turns), c.audio_pending), (1, False))
+            c._hear("mic", "какая погода завтра в Алматы")
+            self.assertEqual(len(c.turns), 2)
+        finally:
+            c.follower = None
+        self.ready()
 
     def test_follow_without_speech_model(self):
         script = self.prompter()
@@ -982,6 +997,47 @@ class AppTest(unittest.TestCase):
         pump(3, lambda: "Base URL" in self.c.launcher.home.model.detail())
         self.assertIn("Base URL", self.c.launcher.home.model.detail())
         self.c.config.llm.update(saved)
+
+    def test_screenshot_does_not_return_after_wipe(self):
+        c = self.c
+        for action in (c.ask_screenshot, c.add_screenshot):
+            action()
+            c.clear()
+            pump(0.5)
+            self.assertEqual((c.turns, c.shots, fake.chats()), ([], [], []))
+
+    def test_broken_answer_is_kept(self):
+        self.c.config.llm["model"] = "miderr"
+        self.ask("q")
+        turn = self.c.turns[-1]
+        self.assertIn("boom", turn.error)
+        self.assertIn("мир", turn.answer)
+        self.assertIn("мир", self.c.session["items"][-1]["answer"])
+        self.assertIn("boom", self.text())
+
+    def test_settings_do_not_rebuild_the_style(self):
+        with mock.patch.object(self.o, "setStyleSheet") as build:
+            self.c.apply_settings()
+            self.c.next_profile()
+            build.assert_not_called()
+            self.c.toggle_masked()
+            build.assert_called_once()
+        self.c.toggle_masked()
+
+    def test_message_before_start_is_hidden_too(self):
+        found = []
+
+        def look():
+            box = app.activeModalWidget()
+            found.append((
+                winapi.is_capture_hidden(int(box.winId())),
+                bool(winapi._get_style(int(box.winId()), winapi.GWL_EXSTYLE) & winapi.WS_EX_TOOLWINDOW),
+            ))
+            box.accept()
+
+        QTimer.singleShot(200, look)
+        main.tell(app, "Проверка")
+        self.assertEqual(found, [(True, True)])
 
     def test_several_screenshots_and_memory(self):
         self.key("add_screenshot")

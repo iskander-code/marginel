@@ -24,12 +24,12 @@ from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, QProcess, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QGuiApplication, QIcon, QImage
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
-from core import i18n, rag, updates, voice, winapi
+from core import i18n, rag, scan, updates, voice, winapi
 from core.audio_listener import AudioListener, local_whisper_available
 from core.config import APP_DIR, APP_NAME, BREVITY, DATA_DIR, FROZEN, PROFILE_NAMES, Config, is_local
-from core.follow import SpeechFollower
+from core.follow import SpeechFollower, match
 from core.history import HistoryStore, export, summary_messages
 from core.hotkeys import HotkeyManager
 from core.i18n import decimal, plural, t
@@ -180,7 +180,7 @@ def text_part(text: str) -> dict:
 class Controller(QObject):
     crashed = pyqtSignal(str)
     connection_checked = pyqtSignal(object, list, str)
-    shot_ready = pyqtSignal(object, str, str, bool)  # сессия, снимок, ошибка, отправить сразу
+    shot_ready = pyqtSignal(object, str, str, bool)  # разговор, снимок, ошибка, отправить сразу
     knowledge_ready = pyqtSignal(int, object, object)
 
     def __init__(self, app: QApplication, config: Config | None = None):
@@ -206,6 +206,7 @@ class Controller(QObject):
         self.turns: list[Turn] = []
         self.position = -1        # какой ответ на экране
         self.dialog: list[dict] = []  # реплики для модели, вместе со снимками
+        self._talk = object()     # меняется, когда разговор стёрт
         self.shots: list[str] = []    # снимки, которые ждут вопроса
         self.clip = ""            # последний скопированный текст, никуда не отправлен
         self.copied = 0           # какой блок кода копировать следующим
@@ -542,10 +543,16 @@ class Controller(QObject):
         self.launcher.home.show_files(list(known.values()))
 
         def work():
-            base = KnowledgeBase([refresh(p, known.get(p)) for p in paths])
+            def read(names, before: dict):
+                for name in names:
+                    if number != self._knowledge_number:
+                        return  # список уже другой: его читает следующий поток
+                    yield refresh(name, before.get(name))
+
+            base = KnowledgeBase(list(read(paths, known)))
             used_here = {Path(p) for p in paths}
             earlier = KnowledgeBase([
-                d for d in (refresh(p, past.get(p)) for p in (notes(folder) if folder else ()))
+                d for d in read(notes(folder) if folder else (), past)
                 if not d.error and Path(d.path) not in used_here
             ], past=True)
             try:
@@ -803,6 +810,7 @@ class Controller(QObject):
         self._cancel_request()
         self.request = 0
         self.audio_pending = False
+        self._talk = object()  # снимок, который ещё сжимается, в новый разговор не попадёт
         self.turns.clear()
         self.position = -1
         self.dialog.clear()
@@ -922,7 +930,7 @@ class Controller(QObject):
     def _capture(self, send: bool) -> None:
         if not self.session:
             self.start_session()
-        session, settings = self.session, self.config["screen"]
+        talk, settings = self._talk, self.config["screen"]
         image, side, quality = grab_screen(settings["monitor"]), settings["max_side"], 88
         if self.config["ui"]["low_end"]:
             side, quality = min(side, LITE_SIDE), LITE_QUALITY
@@ -934,7 +942,7 @@ class Controller(QObject):
             except Exception as exc:
                 error = t("Скриншот не получен: {0}", exc)
             try:
-                self.shot_ready.emit(session, url, error, send)
+                self.shot_ready.emit(talk, url, error, send)
             except RuntimeError:
                 pass  # приложение закрывается
 
@@ -946,8 +954,8 @@ class Controller(QObject):
     def ask_screenshot(self) -> None:
         self._capture(send=True)
 
-    def _on_shot(self, session, url: str, error: str, send: bool) -> None:
-        if session is not self.session:
+    def _on_shot(self, talk, url: str, error: str, send: bool) -> None:
+        if talk is not self._talk or not self.session:
             return
         if error:
             self.overlay.show_error(error)
@@ -1303,9 +1311,13 @@ class Controller(QObject):
 
     def _on_failed(self, rid: int, text: str) -> None:
         if rid == self.request:
-            self.request = 0
+            turn = self.turns[-1]
+            turn.error = text
             self.audio_pending = False  # после ошибки (например, 429) не повторяем сразу
-            self.turns[-1].error = text
+            if turn.answer:  # связь оборвалась на середине: написанное остаётся в истории
+                self._complete()
+                return
+            self.request = 0
             self.overlay.end_answer()
 
     def _answer_pending(self) -> None:
@@ -1397,7 +1409,10 @@ class Controller(QObject):
         if self.config["save_history"]:
             self.store.hear(self.session, SPEAKERS[source], text)
         # На свои слова с микрофона автоответ не нужен, если слышно и собеседника.
-        own = source == "mic" and self.config["audio"]["source"] == "both"
+        # Ответ, который человек читает вслух с суфлёра, — тоже не вопрос.
+        own = source == "mic" and (
+            self.config["audio"]["source"] == "both" or self._is_reading(text)
+        )
         auto = self.config["audio"]["auto_answer"] and not own
         if auto and not self.request:
             self.ask_heard()
@@ -1490,6 +1505,13 @@ class Controller(QObject):
         if re.search("[а-яё]", text, re.I):
             return "ru"
         return "en" if re.search("[a-z]{3}", text, re.I) else i18n.current()
+
+    def _is_reading(self, text: str) -> bool:
+        """Сказанное — это чтение текста с полоски."""
+        if not self.follower:
+            return False
+        script = self.overlay.prompter.script
+        return match(script.text.split(), text, script.reading, script.misses > 0) is not None
 
     def _sync_follow(self, *_args) -> None:
         """Ведёт текст за голосом, только когда микрофон действительно слушает."""
@@ -1679,6 +1701,8 @@ class Controller(QObject):
         self.launcher.home.flush()
         self._stop_hotkeys()
         self._cancel_request()
+        self._knowledge_number += 1
+        scan.stop()
         if self.indexer:
             self.indexer.cancel()
             self.old_indexers.add(self.indexer)
@@ -1715,6 +1739,19 @@ def install_error_hooks(controller: Controller) -> None:
     threading.excepthook = lambda a: report(a.exc_type, a.exc_value, a.exc_traceback)
 
 
+def tell(app: QApplication, text: str) -> None:
+    """Сообщение до открытия окон. Скрыто от записи экрана, как и всё остальное."""
+    guard = CaptureGuard(True)
+    app.installEventFilter(guard)
+    box = QMessageBox(QMessageBox.Icon.NoIcon, APP_NAME, text, QMessageBox.StandardButton.Ok)
+    box.setWindowFlags(
+        Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowCloseButtonHint
+    )
+    box.setOption(QMessageBox.Option.DontUseNativeDialog)
+    box.exec()
+    app.removeEventFilter(guard)
+
+
 def main() -> int:
     logging.basicConfig(
         level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s",
@@ -1730,16 +1767,16 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setPalette(theme.palette())
     app.setQuitOnLastWindowClosed(False)
+    config = Config()  # здесь же выбирается язык сообщений ниже
     lock = QLockFile(str(Path(tempfile.gettempdir()) / f"{APP_NAME.lower()}.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        winapi.message(APP_NAME, t("{0} уже запущен. Ищите значок в трее, рядом с часами.", APP_NAME))
+        tell(app, t("{0} уже запущен. Ищите значок в трее, рядом с часами.", APP_NAME))
         return 1
     # Установщик открывает программу сам, ещё не закрывшись, и передаёт --installed.
     if "--installed" not in sys.argv and winapi.is_marked(f"{APP_NAME}Setup"):
-        winapi.message(APP_NAME, t("{0} обновляется и сейчас откроется.", APP_NAME))
+        tell(app, t("{0} обновляется и сейчас откроется.", APP_NAME))
         return 1
-    config = Config()
     if updates.installed():
         updates.clean()
         waiting = updates.pending()

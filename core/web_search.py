@@ -87,7 +87,7 @@ def _tavily(query: str, count: int, key: str) -> list[tuple[str, str, str]]:
     key = key.strip()
     if not key:
         raise WebError(t("не указан ключ Tavily"))
-    if not key.isascii():
+    if re.search(r"[^\x21-\x7e]", key):
         raise WebError(t("ключ Tavily не принят"))
     try:
         response = httpx.post(
