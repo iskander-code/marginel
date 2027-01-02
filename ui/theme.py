@@ -63,6 +63,10 @@ def overlay_qss(masked: bool, size: int) -> str:
     #composer {{ background: {field}; border: 1px solid {line}; border-radius: 14px; }}
     QToolButton {{ background: transparent; border: none; border-radius: 5px; padding: 3px; }}
     QToolButton:hover {{ background: rgba(255, 255, 255, 22); }}
+    #ask {{ background: {field}; border: 1px solid {line}; border-radius: 8px; color: {text};
+            padding: 4px 10px; font-size: 13px; selection-background-color: {c["selection"]}; }}
+    #ask:focus {{ border-color: {line if masked else c["accent"]}; }}
+    QToolButton:checked {{ background: {field if masked else "rgba(134, 189, 155, 55)"}; }}
     #chip {{ color: {muted}; border: 1px solid {line}; border-radius: 10px;
              padding: 7px 12px; font-size: 13px; }}
     #chip:hover {{ color: {text}; background: rgba(255, 255, 255, 14); }}
@@ -313,12 +317,17 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
     elif name == "search":
         circle(7, 7, 4)
         lines((10, 10), (13.3, 13.3))
-    elif name == "window":
-        p.drawRoundedRect(QRectF(2.5, 3.2, 11, 9.6), 1.5, 1.5)
-        lines((2.5, 6.2), (13.5, 6.2))
     elif name == "system":  # щит: обновления и история
         lines((8, 2.5), (12.8, 4.3), (12.8, 8.2), (8, 13.5), (3.2, 8.2), (3.2, 4.3), (8, 2.5))
         lines((6, 7.6), (7.5, 9.2), (10.2, 6))
+    elif name == "keyboard":
+        p.drawRoundedRect(QRectF(1.8, 4, 12.4, 8.2), 1.6, 1.6)
+        for x in (4.6, 8, 11.4):
+            p.drawPoint(QPointF(x, 6.8))
+        lines((5.2, 9.6), (10.8, 9.6))
+    elif name == "window":
+        p.drawRoundedRect(QRectF(2.5, 3.2, 11, 9.6), 1.5, 1.5)
+        lines((2.5, 6.2), (13.5, 6.2))
     elif name == "right":
         lines((6.5, 5), (9.5, 8), (6.5, 11))
     elif name == "upload":

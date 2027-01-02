@@ -150,6 +150,8 @@ class Overlay(QWidget):
         self.smart = False      # следующий вопрос уйдёт умной модели
         self.web = False        # перед ответом искать в сети
         self.scholar = False    # перед ответом искать статьи
+        self._through_back = False  # вернуть клики сквозь окно, когда закроют панель суфлёра
+        self._before = 0        # окно, где печатали до панели суфлёра
         self._home = None       # монитор, на котором было обычное окно
         self._glass = MAX_OPACITY
         self._look: tuple = ()  # для какого вида собран стиль
@@ -295,6 +297,12 @@ class Overlay(QWidget):
         self.prompter.voice_requested.connect(self.voice_requested)
         self.prompter.mode_requested.connect(self.prompter_mode_requested)
         self.prompter.follow_requested.connect(self.follow_requested)
+        self.prompter.listen_requested.connect(self.listen_requested)
+        self.prompter.screenshot_requested.connect(self.screenshot_requested)
+        self.prompter.ask_requested.connect(self.focus_input)
+        self.prompter.asked.connect(self._ask)
+        self.prompter.panel_moved.connect(self._on_panel_moved)
+        self.prompter.panel_closed.connect(self._on_panel_closed)
         self.prompter.hide()
         root.addWidget(self.prompter, 1)
         self._listening = self._voice = False
@@ -447,7 +455,6 @@ class Overlay(QWidget):
             theme.icon("sound", c["listening"] if self._listening else idle)
         )
         self.mic.setIcon(theme.icon("mic", c["listening"]))
-        self.prompter.mic.setIcon(theme.icon("mic", c["listening"]))
         self.pointer.setIcon(theme.icon("pointer", c["warning"], True))
 
     def set_opacity(self, percent: float) -> None:
@@ -515,6 +522,9 @@ class Overlay(QWidget):
 
     def set_click_through(self, enabled: bool) -> None:
         self.click_through = enabled
+        self._through_back = False
+        if enabled:
+            self.prompter.close_panel()
         winapi.set_click_through(int(self.winId()), enabled)
         if enabled:
             # Иначе нажатия продолжали бы уходить в спрятанное поле ввода.
@@ -529,6 +539,7 @@ class Overlay(QWidget):
     def set_listening(self, active: bool) -> None:
         self._listening = active
         self._tip(self.dot, t("Не слушать звук") if active else t("Слушать звук"), "listen")
+        self.prompter.set_listening(active)
         self._paint_icons()
         self._refresh_status()
 
@@ -673,13 +684,44 @@ class Overlay(QWidget):
 
     def focus_input(self) -> None:
         if self.prompting:
-            self.toggle_prompter()
+            self._type_in_prompter()
+            return
         if self.click_through:
             self.set_click_through(False)
         self.show()
         self.raise_()
         self.activateWindow()
         self.input.setFocus()
+
+    def _type_in_prompter(self) -> None:
+        """Вопрос печатают прямо в суфлёре, обычное окно не нужно."""
+        if winapi.foreground() != int(self.winId()):
+            self._before = winapi.foreground()
+        through = self.click_through or self._through_back
+        if self.click_through:
+            self.set_click_through(False)
+        self._through_back = through
+        self.show()
+        self.prompter.open_panel()
+        self.raise_()
+        self.activateWindow()
+        self.prompter.panel.field.setFocus()
+
+    def _on_panel_moved(self) -> None:
+        if self.prompting:
+            self._place_prompter()
+            self.update()
+
+    def _on_panel_closed(self) -> None:
+        """Возвращает чтение: клики сквозь окно и клавиатуру той программе, где печатали."""
+        before, self._before = self._before, 0
+        mine = winapi.foreground() == int(self.winId())
+        if self._through_back:
+            self.set_click_through(True)
+        elif mine and self.prompting:
+            self.prompter.setFocus()  # работает пробел
+        if before and mine:
+            winapi.give_focus(before)
 
     def _render_last(self) -> None:
         self._render_timer.stop()
@@ -707,6 +749,11 @@ class Overlay(QWidget):
         text = self.input.toPlainText().strip()
         if text:
             self.input.clear()
+        self._ask(text)
+
+    def _ask(self, text: str) -> None:
+        """Пустой вопрос отвечает на услышанное или отправляет накопленные снимки."""
+        if text:
             self.asked.emit(text)
         else:
             self.answer_heard_requested.emit()
@@ -770,6 +817,7 @@ class Overlay(QWidget):
             self.prompter.setFocus()
             self.prompter_switched.emit()
             return
+        self._before = 0  # печатать будут уже здесь
         self.prompter.hide()
         self.bar.show()
         self.chat.show()
@@ -795,11 +843,13 @@ class Overlay(QWidget):
         column = self.ui["prompter_column"]
         width = min(column + MARGINS if column else int(self.ui["prompter_width"]), area.width())
         height = round(self.ui["prompter_height"] * (LARGE if self.ui["prompter_large"] else 1))
+        self.prompter.set_strip_height(height - 2)  # рамка окна: по точке сверху и снизу
+        full = height + self.prompter.extra
         self.layout().activate()  # иначе спрятанные части не дадут окну сжаться
         middle = screen.geometry().left() + (screen.geometry().width() - width) // 2
         self.setGeometry(
             max(area.left(), min(area.right() + 1 - width, middle + self.ui["prompter_shift"])),
-            area.top() + min(self.ui["prompter_top"], area.height() - height), width, height,
+            area.top() + min(self.ui["prompter_top"], area.height() - full), width, full,
         )
 
     def _feed_prompter(self) -> None:

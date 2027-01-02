@@ -7,12 +7,14 @@ import time
 from bisect import bisect_right
 from collections import deque
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import (
     QBrush, QColor, QFont, QLinearGradient, QPainter, QPen, QTextDocument, QTextLayout, QTextOption,
     QTransform,
 )
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+)
 
 from core.config import PROMPTER_SPEED
 from core.i18n import t
@@ -26,6 +28,10 @@ from ui.widgets import pretty
 SIDE = 80          # ширина места под кнопки и имя модели
 MARGINS = 2 * (SIDE + 19)  # всё, что по бокам от текста, вместе с рамкой окна
 STEP = 10          # слов в минуту за один шаг колеса
+PANEL = 44         # высота панели с вопросом
+SLIDE = 140        # мс, за которые она выезжает
+HOVER_OPEN, HOVER_CLOSE = 250, 500  # мс под мышью до показа и без мыши до скрытия
+EASE = 0.8         # секунд, за которые прокрутка набирает скорость
 HOLD = 1.2         # секунд до начала прокрутки, чтобы найти глазами первую строку
 FRAME, LITE_FRAME = 16, 50  # мс между кадрами прокрутки: обычно и в режиме экономии
 LARGE = 1.35       # во сколько раз выше полоска и буквы в крупном размере
@@ -430,7 +436,8 @@ class Script(QWidget):
             return
         passed, self._last = min(0.25, now - max(self._last, self._resume)), now
         if passed > 0:
-            self.offset = min(self._end(), self.offset + passed * self._pace())
+            start = min(1.0, max(0.1, (now - self._resume) / EASE))  # трогается плавно
+            self.offset = min(self._end(), self.offset + passed * self._pace() * start)
             if round(self.offset * self.devicePixelRatioF()) != self._drawn:
                 self.update()
         self.sync()
@@ -488,13 +495,62 @@ class Script(QWidget):
         self._stop()
 
 
+class AskField(QLineEdit):
+    """Вопрос прямо из суфлёра. Пустое поле, из которого ушли, панель не держит."""
+
+    left = pyqtSignal()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if event.reason() != Qt.FocusReason.PopupFocusReason:
+            self.left.emit()
+
+
+class Panel(QWidget):
+    """Нижняя панель суфлёра: поле вопроса и кнопки. Выезжает из-под текста."""
+
+    def __init__(self):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 2, 10, 8)
+        row.setSpacing(2)
+        self.field = AskField()
+        self.field.setObjectName("ask")
+        self.field.setPlaceholderText(t("Спросить…"))
+        self.field.setAccessibleName(t("Напечатать вопрос"))
+        self.field.setMaxLength(4000)
+        row.addWidget(self.field, 1)
+        row.addSpacing(6)
+        self.buttons: dict[str, QToolButton] = {}
+
+    def add(self, name: str, slot, lit: bool = False) -> None:
+        """lit — кнопка подсвечивается, пока режим включён."""
+        button = tool(lambda: self._press(name, slot))
+        button.setCheckable(lit)
+        button.setFixedSize(28, 28)
+        self.buttons[name] = button
+        self.layout().addWidget(button)
+
+    def _press(self, name: str, slot) -> None:
+        button = self.buttons[name]
+        if button.isCheckable():  # Qt уже переключил вид, а режим мог и не включиться
+            button.setChecked(not button.isChecked())
+        slot()
+
+
 class Prompter(QWidget):
-    """Полоска суфлёра: текст, пауза, выход и имя модели."""
+    """Полоска суфлёра: текст, значки включённого и панель с вопросом и кнопками."""
 
     close_requested = pyqtSignal()
     voice_requested = pyqtSignal()
     mode_requested = pyqtSignal()
     follow_requested = pyqtSignal()
+    listen_requested = pyqtSignal()
+    screenshot_requested = pyqtSignal()
+    ask_requested = pyqtSignal()        # раскрыть панель и печатать
+    asked = pyqtSignal(str)
+    panel_moved = pyqtSignal()          # сменилась высота выехавшей части
+    panel_closed = pyqtSignal()
 
     def __init__(self, speed: int):
         super().__init__()
@@ -503,26 +559,34 @@ class Prompter(QWidget):
         self._default = 0
         self.keys: dict[str, str] = {}
         self._turn = None
+        self._idle = theme.COLOR["text-muted"]
         self._label = ""
-        self._voice = False
-        row = QHBoxLayout(self)
-        # Слева отступ такой же, как место под кнопки справа: строка ровно под камерой.
-        row.setContentsMargins(8, 0, 8, 0)
-        row.setSpacing(10)
+        self._voice = self._listening = False
+        self._lite = False
         self.narrow = False    # текст узкой колонкой, подложка только под ним
         self._hovered = False
+        # Высота полоски с текстом постоянна, поэтому панель не сдвигает и не меняет строки.
+        self.strip = QWidget()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.strip)
+        column.addStretch(1)
+        row = QHBoxLayout(self.strip)
+        # Слева отступ такой же, как место под значки справа: строка ровно под камерой.
+        row.setContentsMargins(8, 0, 8, 0)
+        row.setSpacing(10)
         left = QWidget()
         left.setFixedWidth(SIDE)
+        self.ask = tool(self.ask_requested.emit)
         self.mode = tool(self.mode_requested.emit)
-        self.mode.setIconSize(QSize(16, 16))
         self.follow = tool(self.follow_requested.emit)
-        self.follow.setIconSize(QSize(16, 16))
         self._following = False  # микрофон слушает чтение
         tools = QHBoxLayout(left)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(2)
-        tools.addWidget(self.mode)
-        tools.addWidget(self.follow)
+        for button in (self.ask, self.mode, self.follow):
+            tools.addWidget(button)
         tools.addStretch(1)
         row.addWidget(left)
         self.script = Script()
@@ -533,11 +597,11 @@ class Prompter(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(2)
         buttons.addStretch(1)
+        # Значки того, что сейчас включено; нажатие выключает.
+        self.sound = tool(self.listen_requested.emit)
+        self.mic = tool(self.voice_requested.emit)
         self.pause = tool(self.toggle_pause)
-        self.back = tool(self.close_requested.emit, t("Выйти из суфлёра"))
-        self.mic = tool(self.voice_requested.emit, t("Выключить управление голосом"))
-        for button in (self.mic, self.pause, self.back):
-            button.setIconSize(QSize(16, 16))
+        for button in (self.sound, self.mic, self.pause):
             buttons.addWidget(button)
         side.addLayout(buttons)
         self.label = QLabel(objectName="info")
@@ -548,15 +612,100 @@ class Prompter(QWidget):
         row.addLayout(side)
         self._notice = QTimer(self, singleShot=True, interval=1500)
         self._notice.timeout.connect(self._show_label)
-        for part in (self.mode, self.follow, self.pause, self.back, self.label):
+        for part in (self.ask, self.mode, self.label):
             policy = part.sizePolicy()
             policy.setRetainSizeWhenHidden(True)  # кнопки прячутся, а текст не сдвигается
             part.setSizePolicy(policy)
+
+        self.panel = Panel()
+        self.panel.setParent(self)
+        self.panel.add("listen", self.listen_requested.emit, lit=True)
+        self.panel.add("voice", self.voice_requested.emit, lit=True)
+        self.panel.add("screenshot", self.screenshot_requested.emit)
+        self.panel.add("prompter_pause", self.toggle_pause)
+        self.panel.add("prompter_follow", self.follow_requested.emit, lit=True)
+        self.panel.add("prompter", self.close_requested.emit)
+        self.panel.field.returnPressed.connect(self._submit)
+        self.panel.field.left.connect(self._on_field_left)
+        self.panel.hide()
+        self.opened = False
+        self.extra = 0           # на сколько точек панель уже выехала
+        self._slide = QVariantAnimation(self, duration=SLIDE)
+        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.valueChanged.connect(self._on_slide)
+        self.hover_open = QTimer(self, singleShot=True, interval=HOVER_OPEN)
+        self.hover_open.timeout.connect(self.open_panel)
+        self._hover_close = QTimer(self, singleShot=True, interval=HOVER_CLOSE)
+        self._hover_close.timeout.connect(self._close_unused)
         self.set_default_speed(speed)
+
+    # --- панель --------------------------------------------------------------
+
+    def set_strip_height(self, height: int) -> None:
+        self.strip.setFixedHeight(height)
+        self._put_panel()
+
+    def _put_panel(self) -> None:
+        self.panel.setGeometry(0, self.strip.height(), self.width(), PANEL)
+
+    def open_panel(self) -> None:
+        self._hover_close.stop()
+        if not self.opened:
+            self.opened = True
+            self._put_panel()
+            self.panel.show()
+            self._slide_to(PANEL)
+            self.reveal()
+
+    def close_panel(self, at_once: bool = False) -> None:
+        self.hover_open.stop()
+        self._hover_close.stop()
+        if not self.opened:
+            return
+        self.opened = False
+        self._slide_to(0, at_once)
+        self.reveal()
+        self.panel_closed.emit()
+
+    def _slide_to(self, height: int, at_once: bool = False) -> None:
+        self._slide.stop()
+        if at_once or self._lite or not self.isVisible():
+            self._on_slide(height)
+            return
+        self._slide.setStartValue(self.extra)
+        self._slide.setEndValue(height)
+        self._slide.start()
+
+    def _on_slide(self, height: int) -> None:
+        self.extra = height
+        if not height and not self.opened:
+            self.panel.hide()
+        self.panel_moved.emit()
+
+    def _close_unused(self) -> None:
+        """Мышь ушла. Пока в поле печатают, панель остаётся."""
+        if not self._hovered and not self.panel.field.hasFocus():
+            self.close_panel()
+
+    def _on_field_left(self) -> None:
+        if self.opened and not self.panel.field.text():
+            self._hover_close.start()
+
+    def _submit(self) -> None:
+        text = self.panel.field.text().strip()
+        self.panel.field.clear()
+        self.close_panel()
+        self.asked.emit(text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._put_panel()
+
+    # --- подсказки и состояние -------------------------------------------------
 
     def set_keys(self, keys: dict[str, str]) -> None:
         self.keys = keys
-        self._paint_pause()
+        self._paint_buttons()
 
     def _tip(self, button, text: str, action: str) -> None:
         key = self.keys.get(action)
@@ -571,21 +720,27 @@ class Prompter(QWidget):
 
     def configure(self, ui: dict) -> None:
         self.narrow = bool(ui["prompter_column"])
-        self.script.set_lite(ui["low_end"])
+        self._lite = ui["low_end"]
+        self.script.set_lite(self._lite)
         self.script.set_mode(ui["prompter_mode"] == "phrases")
         self.set_default_speed(ui["prompter_speed"])
         self.reveal()
 
     def set_voice(self, active: bool) -> None:
-        self.mic.setVisible(active)
         self._voice = active
+        self._paint_buttons()
+        self.reveal()
+
+    def set_listening(self, active: bool) -> None:
+        self._listening = active
+        self._paint_buttons()
         self.reveal()
 
     def set_following(self, active: bool) -> None:
         """active — микрофон действительно слушает, а не просто включена настройка."""
         self._following = active
         self.script.set_following(active)
-        self._paint_pause()
+        self._paint_buttons()
         self.reveal()
 
     @property
@@ -593,13 +748,18 @@ class Prompter(QWidget):
         """Видна только колонка текста: кнопки появляются под мышью и на паузе."""
         return self.narrow and not (
             self._hovered or self.script.paused or self._voice or self._notice.isActive()
+            or self.opened or self.extra
         )
 
     def reveal(self) -> None:
-        for part in (self.mode, self.pause, self.back, self.label):
+        for part in (self.ask, self.mode, self.label):
             part.setVisible(not self.bare)
-        # Пока микрофон слушает чтение, это видно всегда.
-        self.follow.setVisible(not self.bare or self._following)
+        # Включённое видно всегда. Когда панель открыта, оно подсвечено там.
+        for part, on in (
+            (self.follow, self._following), (self.sound, self._listening), (self.mic, self._voice),
+            (self.pause, self.script.paused),
+        ):
+            part.setVisible(on and not self.opened)
         if self.window() is not self:
             self.window().update()
 
@@ -609,37 +769,59 @@ class Prompter(QWidget):
 
     def enterEvent(self, event):
         self._hovered = True
+        self._hover_close.stop()
+        if not self.opened:
+            self.hover_open.start()
         self.reveal()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
+        self.hover_open.stop()
+        self._hover_close.start()
         self.reveal()
         super().leaveEvent(event)
 
     def hideEvent(self, event):
         self._hovered = False
+        self.close_panel(at_once=True)
         super().hideEvent(event)
 
     def look(self, masked: bool, idle: str) -> None:
         self.script.masked = masked
         self._idle = idle
-        self.back.setIcon(theme.icon("close", idle))
-        self._paint_pause()
+        self._paint_buttons()
         self.script.update()
 
-    def _paint_pause(self) -> None:
-        paused = self.script.paused
-        self.pause.setIcon(theme.icon("play" if paused else "pause", self._idle))
+    def _paint_buttons(self) -> None:
+        paused, lit, idle = self.script.paused, theme.COLOR["listening"], self._idle
         phrases_on = self.script.by_phrases
-        self.mode.setIcon(theme.icon("scroll" if phrases_on else "phrases", self._idle))
-        on = self._following
-        self.follow.setIcon(theme.icon("follow", theme.COLOR["listening"] if on else self._idle))
-        self._tip(self.follow, t("Не следить за голосом") if on else t("Прокручивать за голосом"), "prompter_follow")
-        self.mode.setToolTip(t("Показывать прокруткой") if phrases_on else t("Показывать фразами"))
-        self._tip(self.pause, t("Продолжить") if paused else t("Пауза"), "prompter_pause")
-        self._tip(self.back, t("Выйти из суфлёра"), "prompter")
-        self._tip(self.mic, t("Выключить управление голосом"), "voice")
+        rows = (
+            ("listen", self.sound, "sound", self._listening, t("Слушать звук"), t("Не слушать звук")),
+            ("voice", self.mic, "mic", self._voice, t("Управлять голосом"),
+             t("Выключить управление голосом")),
+            ("prompter_follow", self.follow, "follow", self._following, t("Прокручивать за голосом"),
+             t("Не следить за голосом")),
+        )
+        for action, mark, icon, on, start, stop in rows:
+            button = self.panel.buttons[action]
+            button.setChecked(on)
+            button.setIcon(theme.icon(icon, lit if on else idle))
+            mark.setIcon(theme.icon(icon, lit))
+            self._tip(button, stop if on else start, action)
+            self._tip(mark, stop, action)
+        for button in (self.pause, self.panel.buttons["prompter_pause"]):
+            button.setIcon(theme.icon("play" if paused else "pause", idle))
+            self._tip(button, t("Продолжить") if paused else t("Пауза"), "prompter_pause")
+        for button, icon, text, action in (
+            (self.ask, "keyboard", t("Напечатать вопрос"), "focus_input"),
+            (self.mode, "scroll" if phrases_on else "phrases",
+             t("Показывать прокруткой") if phrases_on else t("Показывать фразами"), ""),
+            (self.panel.buttons["screenshot"], "camera", t("Снять экран и отправить"), "screenshot"),
+            (self.panel.buttons["prompter"], "window", t("Вернуться в обычное окно"), "prompter"),
+        ):
+            button.setIcon(theme.icon(icon, idle))
+            self._tip(button, text, action)
 
     def show_turn(self, turn) -> None:
         """Показывает ответ. Пока это тот же вопрос, место чтения сохраняется."""
@@ -679,7 +861,7 @@ class Prompter(QWidget):
 
     def toggle_pause(self) -> None:
         self.script.set_paused(not self.script.paused)
-        self._paint_pause()
+        self._paint_buttons()
         self.reveal()
 
     def change_speed(self, steps: int) -> None:
@@ -706,6 +888,9 @@ class Prompter(QWidget):
             if not event.isAutoRepeat():
                 self.toggle_pause()
         elif event.key() == Qt.Key.Key_Escape:
-            self.close_requested.emit()
+            if self.opened:
+                self.close_panel()
+            else:
+                self.close_requested.emit()
         else:
             super().keyPressEvent(event)

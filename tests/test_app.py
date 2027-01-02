@@ -32,8 +32,8 @@ cc.DEFAULTS["providers"]["Groq"] = {"base_url": fake.URL, "api_key": "good", "mo
 cc.DEFAULTS["audio"]["listen_on_start"] = False
 
 import main
-from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PyQt6.QtGui import QEnterEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit
 
@@ -41,6 +41,8 @@ from core import winapi
 from core.hotkeys import WM_HOTKEY, parse_hotkey, user32
 from core.llm_client import LLMClient
 from ui.pages.customize import TABS
+from ui.prompter import PANEL
+from ui.widgets import pretty
 
 app = QApplication([])
 app.setStyle("Fusion")
@@ -840,7 +842,105 @@ class AppTest(unittest.TestCase):
         self.key("wipe")
         self.o.show()
         self.assertEqual(script.offset, 0)
-        self.key("focus_input")  # печатать можно только в обычном окне
+
+    def test_prompter_asks_in_place(self):
+        script, prompter = self.prompter(), self.o.prompter
+        panel, field, place = prompter.panel, prompter.panel.field, self.o.geometry()
+        script.offset = 50.0
+        self.key("focus_input")
+        self.assertTrue(self.o.prompting and panel.isVisible())
+        self.assertTrue(pump(2, lambda: prompter.extra == PANEL))
+        now = self.o.geometry()
+        self.assertEqual((now.topLeft(), now.width()), (place.topLeft(), place.width()))
+        self.assertEqual(now.height(), place.height() + PANEL)
+        self.assertEqual(script.height(), place.height() - 2)  # строки не сдвинулись
+        self.assertEqual(script.offset, 50.0)
+        self.assertIs(self.o.focusWidget(), field)
+        hwnd = int(self.o.winId())
+        self.assertTrue(winapi.is_capture_hidden(hwnd))
+        self.assertTrue(winapi._get_style(hwnd, -20) & 0x80)
+        field.insert("новый")  # QTest.keyClicks падает на кириллице
+        QTest.keyClick(field, Qt.Key.Key_Space)  # пробел печатается, а не ставит паузу
+        field.insert("вопрос")
+        self.assertFalse(script.paused)
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.ready()
+        self.assertEqual((self.c.turns[-1].question, field.text()), ("новый вопрос", ""))
+        self.assertTrue(self.o.prompting and not prompter.opened)
+        self.assertEqual(script.offset, 0)
+        self.assertIn(self.c.turns[-1].answer.split()[0], script.text)
+        self.assertTrue(pump(2, lambda: self.o.geometry() == place and not panel.isVisible()))
+        prompter.open_panel()
+        QTest.keyClick(field, Qt.Key.Key_Escape)  # первый Esc закрывает только панель
+        self.assertTrue(self.o.prompting and not prompter.opened)
+        QTest.keyClick(prompter, Qt.Key.Key_Escape)
+        self.assertFalse(self.o.prompting)
+
+    def test_prompter_panel_keeps_click_through(self):
+        self.prompter()
+        prompter, hwnd = self.o.prompter, int(self.o.winId())
+        self.key("click_through")
+        self.assertTrue(winapi.is_click_through(hwnd))
+        self.key("focus_input")
+        self.assertFalse(winapi.is_click_through(hwnd))  # иначе в поле не щёлкнуть
+        QTest.keyClick(prompter.panel.field, Qt.Key.Key_Escape)
+        self.assertTrue(winapi.is_click_through(hwnd) and self.o.click_through)
+        self.key("focus_input")
+        self.key("click_through")  # с раскрытой панелью: закрыть её и пропускать клики
+        self.assertTrue(winapi.is_click_through(hwnd) and not prompter.opened)
+        self.key("click_through")
+        self.assertFalse(winapi.is_click_through(hwnd))
+
+    def test_prompter_panel_gives_keyboard_back(self):
+        self.prompter()
+        mine, other = int(self.o.winId()), 4242
+        with (
+            mock.patch("ui.overlay.winapi.foreground", return_value=other) as front,
+            mock.patch("ui.overlay.winapi.give_focus") as give,
+        ):
+            self.key("focus_input")
+            front.return_value = mine
+            QTest.keyClick(self.o.prompter.panel.field, Qt.Key.Key_Escape)
+            give.assert_called_once_with(other)
+            give.reset_mock()
+            front.return_value = other
+            self.key("focus_input")  # а теперь уходим печатать в обычное окно
+            front.return_value = mine
+            self.o.prompter.panel.buttons["prompter"].click()
+            self.assertFalse(self.o.prompting)
+            give.assert_not_called()
+
+    def test_prompter_panel_hover_and_buttons(self):
+        script, prompter = self.prompter(), self.o.prompter
+        buttons = prompter.panel.buttons
+        prompter.enterEvent(QEnterEvent(QPointF(), QPointF(), QPointF()))
+        self.assertTrue(pump(2, lambda: prompter.opened))
+        prompter.leaveEvent(QEvent(QEvent.Type.Leave))
+        self.assertTrue(pump(2, lambda: not prompter.opened))
+        prompter.open_panel()
+        buttons["prompter_pause"].click()
+        self.assertTrue(script.paused)
+        self.ask("на паузе")
+        self.assertTrue(script.paused and script.offset == 0 and not script._timer.isActive())
+        buttons["prompter_pause"].click()
+        self.assertFalse(script.paused)
+        heard = []
+        for signal in (self.o.listen_requested, self.o.voice_requested, self.o.screenshot_requested):
+            signal.disconnect()
+            signal.connect(lambda: heard.append(1))
+        self.addCleanup(self.o.screenshot_requested.connect, self.c.ask_screenshot)
+        self.addCleanup(self.o.voice_requested.connect, self.c.toggle_voice)
+        self.addCleanup(self.o.listen_requested.connect, self.c.toggle_listening)
+        for name in ("listen", "voice", "screenshot"):
+            buttons[name].click()
+        self.assertEqual(len(heard), 3)
+        self.assertFalse(buttons["listen"].isChecked())  # режим не включился — не подсвечено
+        self.o.set_listening(True)
+        self.assertTrue(buttons["listen"].isChecked())
+        self.o.set_listening(False)
+        for name, button in buttons.items():
+            self.assertIn(pretty(self.c.config["hotkeys"][name]), button.toolTip())
+        buttons["prompter"].click()
         self.assertFalse(self.o.prompting)
 
     def prompter(self, **ui):

@@ -34,6 +34,7 @@ user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetWindow.restype = wintypes.HWND
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsWindow.argtypes = [wintypes.HWND]
 dwmapi.DwmGetWindowAttribute.argtypes = [
     wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
 ]
@@ -73,6 +74,16 @@ def disable_animation(hwnd: int) -> None:
     dwmapi.DwmSetWindowAttribute(
         hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ctypes.byref(value), ctypes.sizeof(value)
     )
+
+
+def foreground() -> int:
+    """Окно, которое сейчас получает нажатия клавиш."""
+    return user32.GetForegroundWindow() or 0
+
+
+def give_focus(hwnd: int) -> None:
+    if user32.IsWindow(hwnd):
+        user32.SetForegroundWindow(hwnd)
 
 
 def release_focus(hwnd: int) -> None:
