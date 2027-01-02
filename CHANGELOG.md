@@ -3,7 +3,7 @@
 The newest version is on top. A section becomes the description of its GitHub release.
 Versions before 2.3.0 are described on the [releases page](https://github.com/storm98320/marginel/releases).
 
-## Unreleased
+## 2.4.2 — 2027-01-02
 
 - The installer and the installed app are about 7% smaller: unused parts of Qt, NumPy and lxml are left out.
 - Releases are built and published by GitHub Actions, with a `SHA256SUMS.txt` file next to the installer.
