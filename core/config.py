@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 

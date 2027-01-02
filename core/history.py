@@ -24,10 +24,15 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def whole(text: str) -> str:
+    """Модель может прислать половину эмодзи. Такую строку нельзя записать в файл."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(whole(text), encoding="utf-8")
     os.replace(tmp, path)
 
 

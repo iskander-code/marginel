@@ -946,6 +946,20 @@ class SandboxTest(unittest.TestCase):
         self.assertIn("вывода", self.check("while True: print('x' * 99)").error)
         self.assertIn("MemoryError", self.check("x = bytearray(3 * 1024 ** 3)").error)
 
+    def test_children_die_with_the_program(self):
+        child = "import time\nwhile True: time.sleep(.05); print(1, flush=True)"
+        run = self.check(
+            f"import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+            "print(p.pid, flush=True)\nwhile True: pass", seconds=1.5,
+        )
+        self.assertEqual(run.state, "error")
+        pid = int(run.output.split()[0])
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x100000, False, pid)
+        if handle:  # номер ещё не освободился, но сам процесс должен быть завершён
+            self.assertEqual(kernel.WaitForSingleObject(handle, 1000), 0)
+            kernel.CloseHandle(handle)
+
     def test_files_and_keys_are_safe(self):
         with tempfile.TemporaryDirectory() as folder:
             mine = Path(folder) / "mine.txt"
@@ -964,6 +978,15 @@ class SandboxTest(unittest.TestCase):
         broken = 'Список: [{"q": "a;b", "a": "c"}, {"q": "", "a": "x"}, {"z": 1}, {"q": "a;b", "a": "d"}, {"q": "обрыв'
         self.assertEqual(cards.parse(broken), [("a;b", "c")])
         self.assertEqual(cards.parse("не список"), [])
+        self.assertEqual(cards.parse('{"cards": [{"q": "a", "a": "b"}]}'), [("a", "b")])
+        self.assertEqual(cards.parse('{"a":' * 20000), [])
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [cards.save([("q\ud83d", "a")], Path(folder)) for _ in range(3)]
+            self.assertEqual(len(set(paths)), 3)  # старый файл не затирается
+            self.assertEqual(paths[0].read_text("utf-8"), "q\ufffd;a\n")
+            store = history.HistoryStore(Path(folder))
+            session = store.new_session("m")
+            self.assertEqual(store.add(session, "Вопрос", "q", "\ud83d", "m"), "")
         rows = [('say "hi"', "1\r\n2"), ("#include", "x")]
         text = cards.to_csv(rows)
         import csv

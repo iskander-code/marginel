@@ -59,6 +59,12 @@ def is_capture_hidden(hwnd: int) -> bool:
     return actual.value == WDA_EXCLUDEFROMCAPTURE
 
 
+GCL_STYLE, CS_DROPSHADOW = -26, 0x20000
+user32.GetClassLongW.restype = wintypes.DWORD
+user32.GetClassLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetClassLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+
+
 def set_click_through(hwnd: int, enabled: bool) -> None:
     style = _get_style(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED
     style = style | WS_EX_TRANSPARENT if enabled else style & ~WS_EX_TRANSPARENT
@@ -67,6 +73,13 @@ def set_click_through(hwnd: int, enabled: bool) -> None:
 
 def is_click_through(hwnd: int) -> bool:
     return bool(_get_style(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT)
+
+
+def remove_shadow(hwnd: int) -> None:
+    """Тень меню и подсказок Windows рисует отдельным окном, и в записи экрана оно было бы видно."""
+    style = user32.GetClassLongW(hwnd, GCL_STYLE)
+    if style & CS_DROPSHADOW:
+        user32.SetClassLongW(hwnd, GCL_STYLE, style & ~CS_DROPSHADOW)
 
 
 def disable_animation(hwnd: int) -> None:

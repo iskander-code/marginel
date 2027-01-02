@@ -9,7 +9,7 @@ from collections import deque
 
 from PyQt6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import (
-    QBrush, QColor, QFont, QLinearGradient, QPainter, QPen, QTextDocument, QTextLayout, QTextOption,
+    QBrush, QColor, QCursor, QFont, QLinearGradient, QPainter, QPen, QTextDocument, QTextLayout, QTextOption,
     QTransform,
 )
 from PyQt6.QtWidgets import (
@@ -775,6 +775,13 @@ class Prompter(QWidget):
         self.reveal()
         super().enterEvent(event)
 
+    def check_mouse(self) -> None:
+        """Полоска переехала: мышь, над которой она появилась, могла остаться в стороне."""
+        if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._hovered = False
+            self.hover_open.stop()
+            self.reveal()
+
     def leaveEvent(self, event):
         self._hovered = False
         self.hover_open.stop()
@@ -888,6 +895,8 @@ class Prompter(QWidget):
             if not event.isAutoRepeat():
                 self.toggle_pause()
         elif event.key() == Qt.Key.Key_Escape:
+            if event.isAutoRepeat():
+                return  # клавишу держат: закрываем только одно
             if self.opened:
                 self.close_panel()
             else:

@@ -107,7 +107,7 @@ class ScreenWatcher(QThread):
     changed = pyqtSignal(object)  # копия, которую надо вернуть в accept(), когда снимок отправлен
 
     def __init__(self, area, interval: float, cooldown: float, level: float, parent=None):
-        """area — место монитора или None: тот, на котором курсор."""
+        """area — место выбранного монитора или None: тот, на котором курсор."""
         super().__init__(parent)
         self._area, self._interval, self._cooldown, self._level = area, interval, cooldown, level
         self._stop = threading.Event()
@@ -122,7 +122,8 @@ class ScreenWatcher(QThread):
         self._sent, self._sent_at = frame, time.monotonic()
 
     def grab(self) -> tuple[tuple, bytes]:
-        area = self._area or _under_cursor()
+        # Разрешение могли сменить, поэтому размер узнаём каждый раз.
+        area = monitor_at(*self._area[:2]) if self._area else _under_cursor()
         return area, preview(area)
 
     def run(self) -> None:

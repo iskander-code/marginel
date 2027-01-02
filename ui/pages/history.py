@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from core.history import HistoryStore, search_text, title, to_markdown, when
+from core.history import HistoryStore, search_text, title, to_markdown, when, whole
 from core.i18n import t
 from ui import theme
 from ui.markdown import MarkdownRenderer
@@ -206,7 +206,7 @@ class HistoryPage(QWidget):
 
     def export_to(self, path: str) -> None:
         try:
-            Path(path).write_text(to_markdown(self._current), encoding="utf-8")
+            Path(path).write_text(whole(to_markdown(self._current)), encoding="utf-8")
             self.message.emit(t("Сохранено: {0}", path))
         except OSError as exc:
             self.message.emit(t("Не удалось сохранить файл: {0}", exc))

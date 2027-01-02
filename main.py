@@ -78,6 +78,7 @@ class CaptureGuard(QObject):
     def protect(self, widget: QWidget) -> None:
         hwnd = int(widget.winId())
         winapi.disable_animation(hwnd)
+        winapi.remove_shadow(hwnd)
         if not winapi.set_capture_hidden(hwnd, self.enabled) and self.enabled:
             self.failed.emit()
 
@@ -269,6 +270,8 @@ class Controller(QObject):
         self._checked: tuple | None = None   # настройки, для которых связь проверена
         self.connection_checked.connect(self._on_connection)
         self.crashed.connect(self.report)
+        app.screenAdded.connect(self._sync_watch)
+        app.screenRemoved.connect(self._sync_watch)
         self.clipboard = app.clipboard()
         self.clipboard.dataChanged.connect(self._on_clipboard)
         app.aboutToQuit.connect(self.shutdown)
@@ -863,6 +866,8 @@ class Controller(QObject):
         self._cancel_request()
         self.request = 0
         self.audio_pending = False
+        for runner in self.runners:  # показать итог проверки уже негде
+            runner.cancel()
         self._talk = object()  # снимок, который ещё сжимается, в новый разговор не попадёт
         self.turns.clear()
         self.position = -1
@@ -1049,7 +1054,7 @@ class Controller(QObject):
             t("Экран снимается сам, когда меняется") if on else t("Авто-снимок выключен"), 2500
         )
 
-    def _sync_watch(self) -> None:
+    def _sync_watch(self, *_args) -> None:
         """Поток живёт, только пока режим включён и окно на экране."""
         screen = self.config["screen"]
         if self.overlay.watching and not self.config["ui"]["hide_from_capture"]:
@@ -1139,13 +1144,16 @@ class Controller(QObject):
         run, found = turn.runs.get(number), runnable(turn.answer).get(number)
         if not run or run.state != "error" or not found:
             return
+        shown = t("Почини код: {0}", run.error)
+        if self.request and self.turns[-1].shown == shown:
+            return  # двойной щелчок
         language, code = found
         name = "python" if language == "python" else "javascript"
+        fence = "`" * max(3, 1 + max(map(len, re.findall("`+", code)), default=0))
         text = (
             f"Этот код при запуске завершился ошибкой. Исправь его и пришли целиком.\n\n"
-            f"```{name}\n{code.rstrip()}\n```\n\nОшибка:\n```\n{run.details or run.error}\n```"
+            f"{fence}{name}\n{code.rstrip()}\n{fence}\n\nОшибка:\n```\n{run.details or run.error}\n```"
         )
-        shown = t("Почини код: {0}", run.error)
         self._send([text_part(text)], "Вопрос", shown, shown, "", topic=run.error)
 
     # --- карточки для запоминания ----------------------------------------------
@@ -1155,14 +1163,14 @@ class Controller(QObject):
         if not session or self._card_maker:
             return
         problem = self.config.llm_problem()
-        if problem or not (session["items"] or session["transcript"] or self.turns):
-            self._tell_cards(problem or t("В этой сессии пока нет ответов."))
-            return
         if session is self.session and not session["items"]:  # история выключена: берём с экрана
             session = {**session, "items": [
                 {"time": session["started"], "kind": x.kind, "question": x.question, "answer": x.answer,
                  "model": x.model} for x in self.turns if x.answer
             ]}
+        if problem or not (session["items"] or session["transcript"]):
+            self._tell_cards(problem or t("В этой сессии пока нет ответов."))
+            return
         client, parts = LLMClient(self), []
         self._card_maker = client
         folder = self.config.export_dir()
@@ -1175,7 +1183,7 @@ class Controller(QObject):
                     count = len(found)
                     if found:
                         path = str(cards.save(found, folder))
-                except OSError as exc:
+                except Exception as exc:  # иначе кнопка осталась бы выключенной
                     error = t("Не удалось сохранить файл: {0}", exc)
                 try:
                     self.cards_ready.emit(path, count, error)
@@ -1188,12 +1196,12 @@ class Controller(QObject):
         client.rerouted.connect(lambda *_: parts.clear())
         client.finished.connect(finished)
         client.failed.connect(lambda _rid, text: self._on_cards("", 0, text.splitlines()[0]))
-        self._tell_cards(t("Готовлю карточки…"))
+        self._tell_cards(t("Готовлю карточки…"), stays=True)
         self.launcher.history.cards.setEnabled(False)
         client.ask(self.config.routes(), cards.messages(session), *self._limits())
 
-    def _tell_cards(self, text: str, button: str = "", action=None) -> None:
-        self.launcher.offer(text, button, action)
+    def _tell_cards(self, text: str, button: str = "", action=None, stays: bool = False) -> None:
+        self.launcher.offer(text, button, action, stays)
         if self.session and self.overlay.isVisible():
             self.overlay.notice(text, 5000)
 
@@ -1330,8 +1338,10 @@ class Controller(QObject):
     def _ask(self, turn: Turn) -> None:
         self._cancel_request()  # новый вопрос важнее недописанного ответа
         self._close_unfinished()
-        self.audio_pending = False
-        self.unanswered.clear()
+        if not turn.auto:  # снимок сделан сам: услышанный вопрос всё ещё ждёт Enter
+            self.audio_pending = False
+            self.unanswered.clear()
+            self.overlay.set_live("")
         routes = self.config.routes(self._task(turn.kind, turn.content))
         # Быстрая модель может не понимать картинок, и с ними она отвечает дольше.
         shots = 0 if routes[0]["role"] == "fast" else MAX_SHOTS
@@ -1355,7 +1365,6 @@ class Controller(QObject):
             self._show_turn()
         else:
             self.overlay.notice(t("Новый ответ: {0}", self.config['hotkeys']['next']), 3000)
-        self.overlay.set_live("")
 
     def _needs(self, turn: Turn, query: str) -> Needs:
         """Что узнать до ответа."""

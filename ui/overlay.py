@@ -857,6 +857,7 @@ class Overlay(QWidget):
             self.prompter.show()
             self._feed_prompter()
             self._place_prompter()
+            self.prompter.check_mouse()
             self.prompter.setFocus()
             self.prompter_switched.emit()
             return
@@ -974,6 +975,7 @@ class Overlay(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            self.hide()
+            if not event.isAutoRepeat():
+                self.hide()
         else:
             super().keyPressEvent(event)

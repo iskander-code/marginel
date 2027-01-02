@@ -117,7 +117,7 @@ class Launcher(QWidget):
         self.offer_text = label("", "muted", True)
         self.offer_button = Button("")
         self.offer_button.clicked.connect(self._take_offer)
-        self._offer = None
+        self._offer, self._offer_stays = None, False
         line.addWidget(self.offer_text, 1)
         line.addWidget(self.offer_button)
         self.offer_bar.hide()
@@ -169,7 +169,7 @@ class Launcher(QWidget):
     def _open_index(self, index: int) -> None:
         self.customize.flush()
         self.notice.hide()
-        if self._offer:
+        if not self._offer_stays:
             self.offer("")
         self.stack.setCurrentIndex(index)
         if index == 0:
@@ -179,8 +179,9 @@ class Launcher(QWidget):
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
 
-    def offer(self, text: str, button: str = "", action=None) -> None:
-        """Строка с кнопкой. Без кнопки — только ход работы, без текста — спрятать."""
+    def offer(self, text: str, button: str = "", action=None, stays: bool = False) -> None:
+        """Строка с кнопкой. Без текста прячется. stays — не пропадает при переходе на другую страницу."""
+        self._offer_stays = stays
         self.offer_text.setText(text)
         self.offer_button.setText(button)
         self.offer_button.setVisible(bool(button))

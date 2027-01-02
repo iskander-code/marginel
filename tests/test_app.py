@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from ctypes import wintypes
 from pathlib import Path
 from unittest import mock
 
@@ -33,7 +34,7 @@ cc.DEFAULTS["audio"]["listen_on_start"] = False
 
 import main
 from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
-from PyQt6.QtGui import QEnterEvent, QWheelEvent
+from PyQt6.QtGui import QEnterEvent, QImage, QKeyEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit
 
@@ -868,6 +869,146 @@ class AppTest(unittest.TestCase):
         self.assertIn("1 / 0", sent)
         self.assertIn("ZeroDivisionError", sent)
         self.assertTrue(pump(5, lambda: not self.c.runners))
+
+    def test_fix_is_asked_once_and_spares_history(self):
+        self.answers("```python\ns = '```'\n1 / 0\n```\n")
+        self.ask("код")
+        turn = self.c.turns[-1]
+        self.c.run_code(turn, 0)
+        self.assertTrue(pump(8, lambda: turn.runs[0].state == "error"))
+        self.c.config.llm["model"] = "slow"
+        self.c.fix_code(turn, 0)
+        self.c.fix_code(turn, 0)  # двойной щелчок
+        self.assertEqual(len(self.c.turns), 2)
+        self.ready()
+        self.assertEqual([x.error for x in self.c.turns], ["", ""])
+        self.assertIn("````python", self.c.turns[-1].content[0]["text"])  # кавычки внутри кода не рвут блок
+        self.assertEqual(len(self.c.session["items"]), 2)
+        self.assertEqual([m["role"] for m in self.c.dialog], ["user", "assistant"] * 2)
+
+    def test_answer_cannot_press_our_buttons(self):
+        self.answers("[подробнее](run:0) [ещё](FIX:0) <copy:0>\n\n```python\nprint(1)\n```\n")
+        self.ask("код")
+        html = self.o.chat.turns[-1].view.toHtml()
+        self.assertEqual(html.count('href="run:0"'), 1)  # только своя кнопка над кодом
+        self.assertNotIn('href="fix', html.lower())
+
+    def test_new_talk_stops_the_code(self):
+        self.answers("```python\nwhile True: pass\n```\n")
+        self.ask("код")
+        self.c.run_code(self.c.turns[-1], 0)
+        pump(0.5)
+        self.c.clear()
+        self.assertTrue(pump(3, lambda: not self.c.runners))
+
+    def test_nothing_of_popups_is_recorded(self):
+        seen = []
+        menu = self.o.build_menu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.addCleanup(menu.deleteLater)
+        menu.popup(self.o.pos())  # сразу и проверяем: без фокуса Qt скоро закроет меню
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(hwnd, _):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(owner))
+            if owner.value == ctypes.windll.kernel32.GetCurrentProcessId() and user32.IsWindowVisible(hwnd):
+                seen.append(winapi.is_capture_hidden(hwnd))
+            return True
+
+        user32.EnumWindows(look, 0)
+        menu.close()
+        self.assertGreater(len(seen), 1)
+        self.assertFalse(user32.GetClassLongW(int(menu.winId()), winapi.GCL_STYLE) & winapi.CS_DROPSHADOW)
+        self.assertTrue(all(seen))  # и тень меню тоже
+
+    def test_panel_stays_shut_when_mouse_is_elsewhere(self):
+        """Мышь была над обычным окном, а полоска появилась вверху экрана."""
+        show = self.o.prompter.show
+
+        def shown():
+            show()
+            QApplication.sendEvent(self.o.prompter, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+
+        with (
+            mock.patch.object(self.o.prompter, "show", shown),
+            mock.patch("ui.prompter.QCursor.pos", return_value=QPoint(5, 5000)),
+        ):
+            self.key("prompter")
+            pump(0.6)
+            self.assertFalse(self.o.prompter.opened or self.o.prompter._hovered)
+
+    def test_held_esc_closes_one_thing(self):
+        self.key("prompter")
+        self.key("focus_input")
+        pump(0.3)
+        for again in (False, True, True):
+            QApplication.sendEvent(self.o.prompter.panel.field, QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, "", again,
+            ))
+        self.assertFalse(self.o.prompter.opened)
+        self.assertTrue(self.o.prompting and self.o.isVisible())
+
+    def test_switching_while_answer_grows(self):
+        self.ask("первый")
+        self.o.chat.turns[0].pin.click()
+        size = self.o.size()
+        self.c.config.llm["model"] = "slow"
+        self.o.asked.emit("второй")
+        for _ in range(3):
+            self.key("prompter")
+            self.key("focus_input")
+            pump(0.1)
+            self.assertTrue(self.o.prompter.opened)
+            self.assertFalse(self.o.pins.isVisible())
+            self.key("prompter")
+            pump(0.05)
+            self.assertFalse(self.o.prompter.opened or self.o.prompting)
+            self.assertTrue(self.o.pins.isVisible() and self.o.chat.isVisible())
+            self.assertEqual(self.o.width(), size.width())
+        self.ready()
+        self.assertEqual([x.error for x in self.c.turns], ["", ""])
+        self.assertTrue(winapi.is_capture_hidden(int(self.o.winId())))
+
+    def test_auto_shot_keeps_the_heard_question(self):
+        watcher = mock.Mock()
+        self.c.watcher = watcher
+        self.c._hear("system", "Сколько будет дважды два?")
+        if self.c.request:
+            self.ready()
+            self.c.unanswered.append("Сколько будет дважды два?")
+            self.o.set_live("Сколько будет дважды два?")
+        picture = QImage(64, 36, QImage.Format.Format_RGB32)
+        picture.fill(0)
+        self.c._on_auto_shot(self.c._talk, main.encode_image(picture, 64), (watcher, b""))
+        self.assertTrue(self.c.turns[-1].auto)
+        self.assertTrue(self.c.unanswered)
+        self.assertIn("дважды", self.o.live.full_text())
+        watcher.accept.assert_called_once()
+        self.c.watcher = None
+        self.ready()
+
+    def test_cards_failures_do_not_jam_the_button(self):
+        self.ask("что такое GIL")
+        session = self.c.session
+        empty = {**session, "items": [], "transcript": []}
+        fake.seen.clear()
+        self.c.make_cards({**empty, "id": "другая"})  # пустая запись из истории
+        self.assertFalse(fake.chats() or self.c._card_maker)
+        self.answers('{"cards": [{"q": "а", "a": "\\ud83d б"}]}')
+        file = DIR / "не папка"
+        file.write_text("", encoding="utf-8")
+        for folder, text in ((DIR / "cards2", "1 карточка"), (file, "Не удалось")):
+            self.c.config["export_dir"] = str(folder)
+            self.c.make_cards(session)
+            self.assertTrue(pump(6, lambda: not self.c._card_maker))
+            self.assertIn(text, self.c.launcher.offer_text.text())
+            self.assertTrue(self.c.launcher.history.cards.isEnabled())
+        self.c.config["export_dir"] = ""
+        self.c.config.llm["model"] = "html"
+        self.c.make_cards(session)
+        self.assertTrue(pump(8, lambda: not self.c._card_maker))
+        self.assertIn("не готовы", self.c.launcher.offer_text.text())
 
     def test_no_node_is_said_plainly(self):
         self.answers("```js\nconsole.log(1)\n```\n")

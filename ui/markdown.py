@@ -50,6 +50,11 @@ class MarkdownRenderer:
         # Сырой HTML и картинки отключены: ответ модели не должен ничего загружать.
         self._md = MarkdownIt("commonmark", {"html": False, "breaks": True})
         self._md.enable(["table", "strikethrough"]).disable("image")
+        # Эти адреса — кнопки программы: ссылка из ответа не должна сама запускать код.
+        allowed = self._md.validateLink
+        self._md.validateLink = lambda url: (
+            allowed(url) and url.strip().partition(":")[0].lower() not in ("run", "fix", "copy")
+        )
         # Заголовки модели — это выделенные строки, а не крупный текст на всё окно.
         self._md.add_render_rule(
             "heading_open", lambda *_: '<p style="margin-top: 6px;"><strong>'

@@ -20,6 +20,7 @@ from ui.markdown import MarkdownRenderer, code_blocks
 
 COLUMN = 820          # шире строка читается хуже
 BUBBLE_CHARS = 1000
+SHARP = 12            # у стольких последних вопросов картинки чёткие, у старых — вчетверо легче
 PICTURE = QSize(190, 120)
 PADDING = 12
 
@@ -127,6 +128,7 @@ class TurnView(QWidget):
         self._tag = QLabel(objectName="tag")
         self._tag.setAlignment(Qt.AlignmentFlag.AlignRight)
         root.addWidget(self._tag)
+        self._holders: list[QLabel] = []
         pictures = thumbnails(turn.content)
         if pictures:
             row = QHBoxLayout()
@@ -135,6 +137,7 @@ class TurnView(QWidget):
             for picture in pictures:
                 holder = QLabel()
                 holder.setPixmap(picture)
+                self._holders.append(holder)
                 row.addWidget(holder)
             root.addLayout(row)
         self._pictures = len(pictures)
@@ -234,7 +237,7 @@ class TurnView(QWidget):
         self.pin.setVisible(bool(turn.answer))
         self._retry.setVisible(self._last)
         self._info.setText(turn.info())
-        self._info.setToolTip("\n".join(turn.fragments))
+        self._info.setToolTip("\n".join([turn.info(), *turn.fragments]))
         self._foot.setVisible(not self.busy)
         width, self._width = self._width, 0  # содержимое новое, прежняя мерка не годится
         if width:
@@ -290,6 +293,19 @@ class TurnView(QWidget):
         else:
             open_link(QUrl(link))
 
+    def lighten(self) -> None:
+        """Картинка того же размера, но без запаса чёткости: за час их набираются сотни."""
+        for holder in self._holders:
+            picture = holder.pixmap()
+            if picture.devicePixelRatio() > 1:
+                small = picture.scaled(
+                    picture.size() / 2, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                small.setDevicePixelRatio(1)
+                holder.setFixedSize(holder.size())
+                holder.setPixmap(small)
+
     def set_last(self, last: bool) -> None:
         self._last = last
         self._retry.setVisible(last)
@@ -302,6 +318,12 @@ class TurnView(QWidget):
         self._width = width
         self.setFixedWidth(width)
         self.view.fit(width)
+        # Рядом три кнопки, и в узком окне подпись целиком не помещается.
+        self._info.ensurePolished()
+        buttons = sum(b.sizeHint().width() + 2 for b in (self._copy, self._retry, self.pin))
+        self._info.setText(self._info.fontMetrics().elidedText(
+            self.turn.info(), Qt.TextElideMode.ElideRight, width - buttons - 12,
+        ))
         self.sources.ensurePolished()
         self.sources.setFixedSize(width, self.sources.heightForWidth(width))
         for card in self.papers:
@@ -387,6 +409,8 @@ class Chat(QScrollArea):
     def add(self, turn) -> None:
         if self.turns:
             self.turns[-1].set_last(False)
+        if len(self.turns) >= SHARP:
+            self.turns[-SHARP].lighten()
         view = TurnView(turn, self.renderer)
         view.copy_requested.connect(self.copy_requested)
         view.retry_requested.connect(self.retry_requested)

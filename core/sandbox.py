@@ -191,7 +191,8 @@ def _environment(folder: str) -> dict[str, str]:
 def _clean(text: str, folder: str) -> str:
     """Убирает из вывода пути с именем пользователя: текст ошибки уходит модели."""
     for path, name in ((folder + os.sep, ""), (folder, ""), (str(Path.home()), "~")):
-        for form in (path.replace("\\", "\\\\"), path):  # в сообщениях Python косая черта двойная
+        # В сообщениях Python косая черта двойная, у Node бывает прямая.
+        for form in (path.replace("\\", "\\\\"), path, path.replace("\\", "/")):
             text = re.sub(re.escape(form), lambda _: name, text, flags=re.IGNORECASE)
     return text.replace("\r\n", "\n").strip()
 
@@ -250,8 +251,8 @@ class CodeRunner(QThread):
             folder = os.path.realpath(folder)
             # Только в эту папку процесс с низкими правами сможет писать.
             subprocess.run(
-                ["icacls", folder, "/setintegritylevel", "(OI)(CI)L"], check=True,
-                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+                [Path(os.environ["SystemRoot"]) / "System32/icacls.exe", folder, "/setintegritylevel", "(OI)(CI)L"], check=True,
+                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=10,
             )
             script = Path(folder) / ("main.js" if self._language == "js" else "main.py")
             script.write_text(self._code, encoding="utf-8")
@@ -271,7 +272,8 @@ class CodeRunner(QThread):
                     texts[number] += piece
                     if len(texts[number]) > OUTPUT:
                         full.set()
-                        self._kill()
+                        with self._lock:
+                            self._kill()
                         break
 
             readers = [

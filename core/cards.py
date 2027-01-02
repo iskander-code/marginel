@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core import i18n
-from core.history import clipped
+from core.history import clipped, whole
 
 CHARS = 60_000
 PROMPT = (
@@ -35,9 +35,11 @@ def parse(answer: str) -> list[tuple[str, str]]:
     while (found := re.compile(r"\{").search(answer, place)):
         try:
             item, place = decoder.raw_decode(answer, found.start())
-        except ValueError:
+        except (ValueError, RecursionError):
             place = found.end()
             continue
+        if "q" not in item:  # карточки внутри: {"cards": [{"q": …}]}
+            place = found.end()
         question, reply = (item.get(key) for key in ("q", "a"))
         if isinstance(question, str) and isinstance(reply, (str, int, float)):
             question, reply = question.strip(), str(reply).strip()
@@ -65,6 +67,6 @@ def save(cards: list[tuple[str, str]], folder: Path) -> Path:
     while path.exists():
         path, number = folder / f"{base}-{number}.csv", number + 1
     tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(to_csv(cards).encode("utf-8"))
+    tmp.write_bytes(whole(to_csv(cards)).encode("utf-8"))
     os.replace(tmp, path)
     return path
