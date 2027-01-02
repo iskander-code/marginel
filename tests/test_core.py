@@ -51,6 +51,17 @@ def pdf(text: str) -> bytes:
     return out + b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % start
 
 
+def russian_ocr() -> bool:
+    """Язык распознавания ставится вместе с Windows: на сервере GitHub русского нет."""
+    from winrt.windows.globalization import Language
+    from winrt.windows.media.ocr import OcrEngine
+
+    return OcrEngine.is_language_supported(Language("ru"))
+
+
+needs_ocr = unittest.skipUnless(russian_ocr(), "в Windows нет русского распознавания текста")
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.box = tempfile.TemporaryDirectory()
@@ -79,7 +90,7 @@ class ConfigTest(Files):
     def test_wrong_types_are_repaired(self):
         config = self.load({
             "version": 4, "providers": {"Мой": 5}, "hotkeys": {"web": 7, "лишнее": 5},
-            "web": {"results": 4.5}, "scholar": {"results": 3.2, "provider": "google", "serpapi_key": "k"}, "request_timeout": 30.7,
+            "web": {"results": 4.5}, "scholar": {"results": 3.2, "provider": "google", "old_key": "k"}, "request_timeout": 30.7,
             "audio": {"context_phrases": 3.6, "silence_seconds": 1.5},
         })
         self.assertNotIn("Мой", config["providers"])
@@ -87,7 +98,7 @@ class ConfigTest(Files):
         counts = (config["web"]["results"], config["scholar"]["results"], config["audio"]["context_phrases"])
         self.assertEqual([type(n) for n in counts], [int] * 3)
         self.assertEqual(config["audio"]["silence_seconds"], 1.5)
-        self.assertEqual(config["scholar"], DEFAULTS["scholar"] | {"results": 3})  # каталог убран в 2.1.1
+        self.assertEqual(config["scholar"], DEFAULTS["scholar"] | {"results": 3})
 
     def test_broken_file_is_kept(self):
         for _ in range(2):
@@ -611,6 +622,7 @@ class KnowledgeTest(Files):
                 self.assertRegex(error, "[а-я]")
                 self.assertNotRegex(error, "[A-Za-z]{3}")
 
+    @needs_ocr
     def test_pdf_with_unsupported_cipher_goes_to_windows(self):
         from pypdf import PdfReader, PdfWriter
         from pypdf.errors import DependencyError
@@ -643,6 +655,12 @@ class KnowledgeTest(Files):
                     found = knowledge.load(str(self.dir / "closed.pdf"))
                     self.assertEqual(found.error, "PDF защищён паролем" if password else "")
                     self.assertEqual("Refund in 14 days" in found.text, not password)
+
+    @needs_ocr
+    def test_scan_that_forbids_copying(self):
+        from pypdf import PdfWriter
+
+        pdf_aes.install()
         writer = PdfWriter(clone_from=Path(__file__).parent / "scan.pdf")
         writer.encrypt("", "owner", algorithm="AES-256")
         writer.write(self.dir / "scan.pdf")
@@ -684,6 +702,7 @@ class KnowledgeTest(Files):
         self.assertEqual(good.text, "Условия\n\nСрок | 14 дней\n\nКонец")
         self.assertIn("повреждён", bad.error)
 
+    @needs_ocr
     def test_scan(self):
         document = knowledge.load(str(Path(__file__).parent / "scan.pdf"))
         self.assertEqual((document.error, document.note), ("", "скан"))
@@ -694,7 +713,7 @@ class KnowledgeTest(Files):
         filler = "\n\n".join(f"Абзац {i} о погоде и природе. " * 12 for i in range(200))
         (self.dir / "big.md").write_text(
             filler + "\n\nИндексы в PostgreSQL ускоряют выборку.\n\n" + filler, encoding="utf-8")
-        base = knowledge.KnowledgeBase.from_paths([str(self.dir / "big.md")])
+        base = knowledge.KnowledgeBase([knowledge.load(str(self.dir / "big.md"))])
         text = base.context("как работает индекс postgresql?")
         self.assertIn("ускоряют выборку", text)
         self.assertLess(len(text), 9000)
@@ -921,6 +940,17 @@ class HotkeyTest(unittest.TestCase):
             manager.stop()
             worst = max(worst, time.monotonic() - start)
         self.assertLess(worst, 0.5)
+
+
+class ReleaseTest(unittest.TestCase):
+    def test_changelog_describes_this_version(self):
+        sys.path.append(str(Path(__file__).parent.parent / "packaging"))
+        from release_notes import ROOT, notes
+
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("- ", notes(updates.APP_VERSION, text))
+        self.assertEqual(notes("2.4", text), "")
+        self.assertEqual(notes("1.0.0", "## 1.0.0 — дата\n\nодно\n\n### два\n\n## 0.9\nстарое"), "одно\n\n### два")
 
 
 class SandboxTest(unittest.TestCase):

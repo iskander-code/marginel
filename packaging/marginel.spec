@@ -8,7 +8,7 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 ROOT = Path(SPECPATH).parent
-VERSION = re.search(r'APP_VERSION = "(.+?)"', (ROOT / "core/config.py").read_text("utf-8"))[1]
+VERSION = re.search(r'APP_VERSION = "(.+?)"', (ROOT / "core/version.py").read_text("utf-8"))[1]
 numbers = (*map(int, VERSION.split(".")), 0)
 
 datas = [(str(ROOT / "assets"), "assets"), (str(ROOT / "LICENSE"), ".")]
@@ -34,19 +34,40 @@ version = VSVersionInfo(
     kids=[StringFileInfo([text]), VarFileInfo([VarStruct("Translation", [0x409, 1200])])],
 )
 
+EXCLUDES = [
+    # Большие пакеты, которые могут стоять рядом, но программе не нужны.
+    "tkinter", "matplotlib", "scipy", "pandas", "PIL", "IPython", "pytest", "faster_whisper",
+    "unittest", "doctest", "pdb", "pydoc",
+    *(f"PyQt6.Qt{name}" for name in (
+        "Bluetooth", "DBus", "Designer", "Help", "Multimedia", "MultimediaWidgets", "Network", "OpenGL",
+        "OpenGLWidgets", "Pdf", "PdfWidgets", "Positioning", "Qml", "Quick", "Quick3D", "QuickWidgets",
+        "Sensors", "SerialPort", "Sql", "Test", "WebChannel", "WebEngineCore", "WebEngineWidgets", "WebSockets",
+    )),
+    # Части нужных библиотек, которые программа не вызывает.
+    "numpy.f2py", "numpy.testing", "numpy.polynomial", "numpy.random", "numpy.fft", "numpy.ma",
+    "numpy.ctypeslib", "numpy._core._multiarray_tests",
+    "lxml.objectify", "lxml.isoschematron", "lxml.sax", "lxml.builder", "lxml.doctestcompare",
+    "lxml.html.diff", "lxml.html._difflib", "lxml.html._diffcommand",
+    "ddgs.api_server", "ddgs.cli", "click",
+]
+
 a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     datas=datas,
     binaries=binaries,
     hiddenimports=hidden,
-    excludes=["tkinter", "faster_whisper", "unittest", "pydoc", "PyQt6.QtNetwork", "PyQt6.QtPdf",
-              "ddgs.api_server", "ddgs.cli"],
+    excludes=EXCLUDES,
 )
-# Не нужны: программный OpenGL, переводы Qt и модули, которые программа не загружает.
-UNUSED = ("opengl32sw", "Qt6Pdf", "Qt6Network", "Qt6Qml", "Qt6Quick", "/translations/", "qpdf")
-a.binaries = [x for x in a.binaries if not any(u in x[0].replace("\\", "/") for u in UNUSED)]
-a.datas = [x for x in a.datas if not any(u in x[0].replace("\\", "/") for u in UNUSED)]
+# Файлы, которые PyInstaller берёт вместе с библиотеками, а программа не открывает:
+# программный OpenGL, переводы и лишние форматы картинок Qt, описания типов, списки файлов пакетов.
+UNUSED = re.compile(
+    r"opengl32sw|Qt6(Pdf|Network|Qml|Quick)|/translations/|/platforms/q(minimal|offscreen)"
+    r"|/imageformats/q(pdf|gif|icns|tga|tiff|wbmp|webp)|/generic/|/styles/"
+    r"|lxml/isoschematron/|\.dist-info/(RECORD|INSTALLER|WHEEL|REQUESTED|sboms/)|\.pyi$|__pycache__"
+)
+a.binaries = [x for x in a.binaries if not UNUSED.search(x[0].replace("\\", "/"))]
+a.datas = [x for x in a.datas if not UNUSED.search(x[0].replace("\\", "/"))]
 
 exe = EXE(
     PYZ(a.pure), a.scripts, exclude_binaries=True, name="Marginel", console=False, upx=False,

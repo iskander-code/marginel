@@ -9,7 +9,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "marginel-build"
 & $Python -m PyInstaller packaging\marginel.spec --noconfirm --workpath "$work\work" --distpath "$work\app"
 if ($LASTEXITCODE) { throw "PyInstaller failed" }
 
-$version = (Select-String -Path core\config.py -Pattern 'APP_VERSION = "(.+?)"').Matches[0].Groups[1].Value
+$version = (Select-String -Path core\version.py -Pattern 'APP_VERSION = "(.+?)"').Matches[0].Groups[1].Value
 $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found: https://jrsoftware.org/isdl.php" }

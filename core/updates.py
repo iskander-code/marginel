@@ -20,8 +20,9 @@ from pathlib import Path
 import httpx
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from core.config import APP_VERSION, DATA_DIR, FROZEN
+from core.config import DATA_DIR, FROZEN
 from core.i18n import t
+from core.version import APP_VERSION
 
 # Номер проекта на GitHub постоянный. Имя владельца можно сменить, а старое может занять чужой.
 RELEASES = "https://api.github.com/repositories/1519215481/releases"

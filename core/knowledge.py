@@ -253,10 +253,6 @@ class KnowledgeBase:
         self._spread = Counter(term for counts in self._counts for term in counts)
         self.whole = not past and sum(len(d.chunks[n]) for d, n in self._places) <= WHOLE_LIMIT
 
-    @classmethod
-    def from_paths(cls, paths: list[str]) -> KnowledgeBase:
-        return cls([load(p) for p in paths])
-
     def __bool__(self) -> bool:
         return bool(self._places)
 

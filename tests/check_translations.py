@@ -42,4 +42,6 @@ def problems() -> list[str]:
 
 
 if __name__ == "__main__":
-    print("\n".join(problems()) or "Все строки переведены.")
+    found = problems()
+    print("\n".join(found) or "Все строки переведены.")
+    sys.exit(bool(found))

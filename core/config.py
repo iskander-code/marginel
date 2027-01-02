@@ -16,7 +16,6 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "2.4.1"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -428,7 +427,8 @@ class Config:
         if ui["prompter_column"]:
             low, high = PROMPTER_COLUMN
             ui["prompter_column"] = max(low, min(high, ui["prompter_column"]))
-        data["scholar"].pop("serpapi_key", None)  # этого каталога больше нет
+        # Ключи служб, которых больше нет, не должны лежать в файле.
+        data["scholar"] = {name: data["scholar"][name] for name in DEFAULTS["scholar"]}
         if data["scholar"]["provider"] not in ("open", "openalex", "semantic"):
             data["scholar"]["provider"] = DEFAULTS["scholar"]["provider"]
         if data["materials"]["embed_provider"] not in data["providers"]:

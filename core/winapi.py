@@ -71,10 +71,6 @@ def set_click_through(hwnd: int, enabled: bool) -> None:
     _set_style(hwnd, GWL_EXSTYLE, style)
 
 
-def is_click_through(hwnd: int) -> bool:
-    return bool(_get_style(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT)
-
-
 def remove_shadow(hwnd: int) -> None:
     """Тень меню и подсказок Windows рисует отдельным окном, и в записи экрана оно было бы видно."""
     style = user32.GetClassLongW(hwnd, GCL_STYLE)

@@ -579,11 +579,6 @@ class Card(QFrame):
         form, placed = self._places[field]
         form.setRowVisible(placed, visible)
 
-    def row_visible(self, field) -> bool:
-        """Показана ли строка. Свёрнутое «Дополнительно» не в счёт: там до неё один щелчок."""
-        form, placed = self._places[field]
-        return form.isRowVisible(placed)
-
 
 class Page(QScrollArea):
     """Страница с заголовком и прокруткой."""

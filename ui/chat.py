@@ -140,7 +140,6 @@ class TurnView(QWidget):
                 self._holders.append(holder)
                 row.addWidget(holder)
             root.addLayout(row)
-        self._pictures = len(pictures)
         text = turn.shown.strip()
         if len(text) > BUBBLE_CHARS:
             # В речи важнее конец фразы, в набранном вопросе — начало.

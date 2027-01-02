@@ -26,6 +26,7 @@ ch.HistoryStore.__init__.__defaults__ = (DIR / "history",)
 for number, action in enumerate(cc.DEFAULTS["hotkeys"]):  # не мешаем обычным сочетаниям
     group = ("Ctrl+Alt+Shift+F", "Ctrl+Shift+F", "Ctrl+Alt+F")[number // 12]
     cc.DEFAULTS["hotkeys"][action] = f"{group}{number % 12 + 1}"
+cc.DEFAULTS["export_dir"] = str(DIR / "exports")
 cc.DEFAULTS["ui"]["language"] = "ru"
 cc.DEFAULTS["provider"] = "Custom"
 cc.DEFAULTS["providers"]["Custom"] = {"base_url": fake.URL, "api_key": "good", "model": "a-model"}
@@ -57,6 +58,16 @@ def pump(seconds, done=lambda: False):
         app.processEvents()
         time.sleep(0.004)
     return done()
+
+
+def is_click_through(hwnd) -> bool:
+    return bool(winapi._get_style(hwnd, winapi.GWL_EXSTYLE) & winapi.WS_EX_TRANSPARENT)
+
+
+def row_visible(card, field) -> bool:
+    """Показана ли строка. Свёрнутое «Дополнительно» не в счёт: там до неё один щелчок."""
+    form, placed = card._places[field]
+    return form.isRowVisible(placed)
 
 
 class AppTest(unittest.TestCase):
@@ -476,9 +487,9 @@ class AppTest(unittest.TestCase):
     def test_web_settings(self):
         page = self.c.launcher.customize
         card = page.sections["web"]
-        self.assertFalse(card.row_visible(page.web_key_row))
+        self.assertFalse(row_visible(card, page.web_key_row))
         page.web_provider.setCurrentIndex(1)
-        self.assertTrue(card.row_visible(page.web_key_row))
+        self.assertTrue(row_visible(card, page.web_key_row))
         page.web_key.setText(" k ")
         page.web_results.setValue(5)
         page.web_on.setChecked(True)
@@ -1154,16 +1165,16 @@ class AppTest(unittest.TestCase):
         self.prompter()
         prompter, hwnd = self.o.prompter, int(self.o.winId())
         self.key("click_through")
-        self.assertTrue(winapi.is_click_through(hwnd))
+        self.assertTrue(is_click_through(hwnd))
         self.key("focus_input")
-        self.assertFalse(winapi.is_click_through(hwnd))  # иначе в поле не щёлкнуть
+        self.assertFalse(is_click_through(hwnd))  # иначе в поле не щёлкнуть
         QTest.keyClick(prompter.panel.field, Qt.Key.Key_Escape)
-        self.assertTrue(winapi.is_click_through(hwnd) and self.o.click_through)
+        self.assertTrue(is_click_through(hwnd) and self.o.click_through)
         self.key("focus_input")
         self.key("click_through")  # с раскрытой панелью: закрыть её и пропускать клики
-        self.assertTrue(winapi.is_click_through(hwnd) and not prompter.opened)
+        self.assertTrue(is_click_through(hwnd) and not prompter.opened)
         self.key("click_through")
-        self.assertFalse(winapi.is_click_through(hwnd))
+        self.assertFalse(is_click_through(hwnd))
 
     def test_prompter_panel_gives_keyboard_back(self):
         self.prompter()
@@ -1350,7 +1361,7 @@ class AppTest(unittest.TestCase):
         saved = {name: dict(item) for name, item in providers.items()}
         for name, needed in (("OpenRouter", True), ("Ollama", False), ("Custom", False)):
             provider.setCurrentIndex(provider.findData(name))
-            self.assertEqual(card.row_visible(row), needed, name)
+            self.assertEqual(row_visible(card, row), needed, name)
         provider.setCurrentIndex(provider.findData("OpenRouter"))
         key.setText("test-key")
         key.textEdited.emit("test-key")
@@ -1361,7 +1372,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual([r["model"] for r in self.c.config.routes()], ["a-model", "spare"])
         provider.setCurrentIndex(0)
         page.flush()
-        self.assertFalse(card.row_visible(row))
+        self.assertFalse(row_visible(card, row))
         providers.update(saved)
 
     def test_missing_key_is_explained(self):
@@ -1541,14 +1552,14 @@ class AppTest(unittest.TestCase):
         if user32.GetForegroundWindow() != mine:
             self.skipTest("Windows не дала окну фокус")
         self.key("click_through")
-        self.assertTrue(winapi.is_click_through(mine))
+        self.assertTrue(is_click_through(mine))
         self.assertNotEqual(user32.GetForegroundWindow(), mine)
         self.c.set_opacity(40)
         self.o.hide()
         self.o.show()
-        self.assertTrue(winapi.is_click_through(mine))
+        self.assertTrue(is_click_through(mine))
         self.key("focus_input")
-        self.assertFalse(winapi.is_click_through(mine))
+        self.assertFalse(is_click_through(mine))
 
     def test_language_switch_restarts_the_app(self):
         box, quits = self.c.launcher.customize.ui_language, []

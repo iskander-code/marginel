@@ -123,6 +123,24 @@ Settings and history are then kept in the project folder. Offline speech recogni
 .\.venv\Scripts\python.exe -m pip install faster-whisper
 ```
 
+## How to release
+
+For the maintainer. Installed apps update themselves, so a published version reaches every user.
+
+1. Set the new number in `core/version.py`, for example `APP_VERSION = "2.4.2"`.
+2. In `CHANGELOG.md`, rename `## Unreleased` to `## 2.4.2 — 2027-01-31`. This text becomes the release description.
+3. Commit, push to `main` and wait for the green check in **Actions** → **CI**.
+4. Push the tag:
+
+```powershell
+git tag v2.4.2
+git push origin v2.4.2
+```
+
+GitHub runs the tests, builds the installer and publishes it with `SHA256SUMS.txt`. If the tag, the version and the changelog disagree or a test fails, nothing is published.
+
+To try a build without publishing: **Actions** → **Release** → **Run workflow**, leave **Publish** off and download the files from the finished run. To build on your own computer: `packaging\build.ps1`.
+
 ## License
 
 [GPL-3.0](LICENSE). You may use, change and share the code, but modified versions you distribute must stay open under the same license.

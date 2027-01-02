@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call: # release.yml runs the same checks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyflakes -c packaging/constraints.txt
+
+      - name: Syntax
+        run: python -m compileall -q main.py core ui tests packaging
+
+      - name: Unused and missing names
+        run: python -m pyflakes main.py core ui tests packaging
+
+      - name: Every module imports
+        shell: python
+        run: |
+          import importlib, sys
+          from pathlib import Path
+
+          sys.path.insert(0, ".")
+          for path in ["main.py", *sorted(Path("core").rglob("*.py")), *sorted(Path("ui").rglob("*.py"))]:
+              name = ".".join(Path(path).with_suffix("").parts).removesuffix(".__init__")
+              importlib.import_module(name)
+              print("ok", name)
+
+      - name: Translations
+        run: python tests/check_translations.py
+
+      - name: Tests without windows
+        run: python tests/test_core.py -v
+
+      - name: Tests with windows
+        if: ${{ !cancelled() }}
+        run: python -X faulthandler tests/test_app.py -v

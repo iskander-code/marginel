@@ -13,13 +13,14 @@ from PyQt6.QtWidgets import (
 from core import i18n, updates, voice
 from core.audio_listener import local_whisper_available, loopback_devices
 from core.config import (
-    APP_NAME, APP_VERSION, MAX_FALLBACKS, PRESETS, PROFILE_NAMES, PROMPTER_HEIGHT, PROMPTER_SHIFT,
+    APP_NAME, MAX_FALLBACKS, PRESETS, PROFILE_NAMES, PROMPTER_HEIGHT, PROMPTER_SHIFT,
     PROMPTER_SPEED, PROMPTER_TOP, PROMPTER_WIDTH, RECENT_YEARS, THINKING, Config, is_local,
 )
 from core.hotkeys import parse_hotkey
 from core.i18n import UI_LANGUAGES, t
 from core.llm_client import describe_error, fetch_models
 from core.scholar_search import PROVIDERS as CATALOGS
+from core.version import APP_VERSION
 from core.web_search import PROVIDERS
 from ui.overlay import MAX_OPACITY, MIN_OPACITY
 from ui.widgets import Button, Card, CheckBox, Combo, HotkeyField, Page, TabButton, label
