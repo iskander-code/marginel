@@ -145,10 +145,16 @@ def export(session: dict, folder: Path) -> Path:
     return path
 
 
+def clipped(session: dict, limit: int) -> str:
+    """Запись сессии для модели. У слишком длинной важнее начало и конец."""
+    text = to_markdown({**session, "summary": ""})
+    if len(text) > limit:
+        half = limit // 2
+        text = f"{text[:half]}\n\n[…]\n\n{text[-half:]}"
+    return text
+
+
 def summary_messages(session: dict) -> list[dict]:
     own = i18n.UI_LANGUAGES[i18n.current()]
-    text = to_markdown({**session, "summary": ""})
-    if len(text) > SUMMARY_CHARS:  # важнее начало и конец
-        half = SUMMARY_CHARS // 2
-        text = f"{text[:half]}\n\n[…]\n\n{text[-half:]}"
+    text = clipped(session, SUMMARY_CHARS)
     return [{"role": "system", "content": f"{SUMMARY_PROMPT} Пиши на языке: {own}."}, {"role": "user", "content": text}]

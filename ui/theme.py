@@ -58,6 +58,8 @@ def overlay_qss(masked: bool, size: int) -> str:
     #sources {{ color: {muted}; font-size: 12px; }}
     #paper {{ color: {muted}; font-size: 12px; background: {field}; border: 1px solid {line};
               border-radius: 10px; padding: 8px 11px; }}
+    #pinCard {{ background: {field}; border: 1px solid {line}; border-radius: 10px; }}
+    #pinTitle {{ color: {text}; font-size: 12px; font-weight: 600; padding: 0 4px; }}
     #chatNote {{ color: {muted if masked else c["danger"]}; font-size: {size}pt; }}
     #welcome {{ color: {text}; font-size: {size + 9}pt; font-weight: 600; }}
     #composer {{ background: {field}; border: 1px solid {line}; border-radius: 14px; }}
@@ -320,6 +322,18 @@ def draw_icon(p: QPainter, name: str, color: str | QColor, filled: bool = False)
     elif name == "system":  # щит: обновления и история
         lines((8, 2.5), (12.8, 4.3), (12.8, 8.2), (8, 13.5), (3.2, 8.2), (3.2, 4.3), (8, 2.5))
         lines((6, 7.6), (7.5, 9.2), (10.2, 6))
+    elif name == "pin":  # канцелярская кнопка
+        if filled:
+            p.setBrush(tint)
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in (
+            (5.5, 2.5), (10.5, 2.5), (9.8, 6.8), (12, 9.5), (4, 9.5), (6.2, 6.8))]))
+        lines((8, 9.5), (8, 13.5))
+    elif name == "watch":  # экран и глаз
+        p.drawRoundedRect(QRectF(2, 3, 12, 8.6), 1.5, 1.5)
+        lines((5.5, 13.6), (10.5, 13.6))
+        p.drawEllipse(QRectF(4.8, 5.4, 6.4, 3.8))
+        p.setBrush(tint)
+        circle(8, 7.3, 0.8)
     elif name == "keyboard":
         p.drawRoundedRect(QRectF(1.8, 4, 12.4, 8.2), 1.6, 1.6)
         for x in (4.6, 8, 11.4):

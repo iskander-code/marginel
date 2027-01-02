@@ -22,6 +22,7 @@ from ui.widgets import Button, Card, ConfirmButton, label
 
 class HistoryPage(QWidget):
     message = pyqtSignal(str)
+    cards_requested = pyqtSignal(dict)
     _loaded = pyqtSignal(int, list)
 
     def __init__(self, store: HistoryStore):
@@ -90,10 +91,17 @@ class HistoryPage(QWidget):
         self.export.clicked.connect(self._export)
         self.remove = ConfirmButton(t("Удалить"), t("Точно удалить?"))
         self.remove.confirmed.connect(self._delete)
+        self.cards = Button(t("Экспорт в Anki (.csv)"))
+        self.cards.setToolTip(t("Модель сделает из сессии карточки «вопрос — ответ», это один запрос"))
+        self.cards.clicked.connect(lambda: self._current and self.cards_requested.emit(self._current))
         actions.addWidget(self.export)
         actions.addStretch(1)
         actions.addWidget(self.remove)
         card.column.addLayout(actions)
+        below = QHBoxLayout()  # в узком окне три кнопки в один ряд не помещаются
+        below.addWidget(self.cards)
+        below.addStretch(1)
+        card.column.addLayout(below)
         columns.addWidget(card, 1)
         self.stack.addWidget(content)
 

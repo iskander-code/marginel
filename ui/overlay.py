@@ -19,6 +19,7 @@ from core.llm_client import short_name
 from ui import theme
 from ui.chat import COLUMN, PADDING, Chat, QuestionField, Welcome, tool
 from ui.markdown import code_blocks
+from ui.pins import Pins
 from ui.widgets import HoverButton, pretty
 from ui.prompter import LARGE, MARGINS, SOFT, Prompter
 
@@ -135,6 +136,10 @@ class Overlay(QWidget):
     prompter_switched = pyqtSignal()
     prompter_moved = pyqtSignal()
     add_screenshot_requested = pyqtSignal()
+    watch_requested = pyqtSignal()
+    cards_requested = pyqtSignal()
+    run_requested = pyqtSignal(object, int)
+    fix_requested = pyqtSignal(object, int)
     shown = pyqtSignal(bool)
 
     def __init__(self, ui: dict):
@@ -150,6 +155,7 @@ class Overlay(QWidget):
         self.smart = False      # следующий вопрос уйдёт умной модели
         self.web = False        # перед ответом искать в сети
         self.scholar = False    # перед ответом искать статьи
+        self.watching = False   # экран снимается сам, когда меняется
         self._through_back = False  # вернуть клики сквозь окно, когда закроют панель суфлёра
         self._before = 0        # окно, где печатали до панели суфлёра
         self._home = None       # монитор, на котором было обычное окно
@@ -193,6 +199,8 @@ class Overlay(QWidget):
         row.setSpacing(1)
         self.dot = tool(self.listen_requested.emit)
         self.mic = tool(self.voice_requested.emit)
+        self.eye = tool(self.watch_requested.emit)
+        self._tip(self.eye, t("Экран снимается сам при изменении. Нажмите, чтобы выключить"))
         self.pointer = tool(self.click_through_requested.emit)
         self._tip(self.pointer, t("Клики проходят сквозь окно"), "click_through")
         self.model = ElidedLabel()
@@ -204,7 +212,7 @@ class Overlay(QWidget):
         self.more = tool(self._open_menu, t("Ещё"))
         self.cross = tool(self.hide)
         self._tip(self.cross, t("Скрыть"), "toggle")
-        for widget in (self.dot, self.mic, self.pointer):
+        for widget in (self.dot, self.mic, self.eye, self.pointer):
             row.addWidget(widget)
         row.addWidget(self.model, 1)
         row.addWidget(self.glass)
@@ -229,6 +237,10 @@ class Overlay(QWidget):
         self.glass_row.hide()
         root.addWidget(self.glass_row)
 
+        self.pins = Pins()
+        self.pins.changed.connect(self._on_pins)
+        root.addWidget(self.pins)
+
         # Лента разговора, под ней строка о том, что происходит прямо сейчас.
         self.chat = Chat(Welcome([
             ("camera", t("Вопрос по экрану"), self.screenshot_requested.emit),
@@ -238,6 +250,9 @@ class Overlay(QWidget):
         self.chat.copy_requested.connect(self.copy_requested)
         self.chat.retry_requested.connect(self.retry_requested)
         self.chat.turn_reached.connect(self._on_reached)
+        self.chat.run_requested.connect(self.run_requested)
+        self.chat.fix_requested.connect(self.fix_requested)
+        self.chat.pin_requested.connect(self.pins.toggle)
         root.addWidget(self.chat, 1)
         self.live = ElidedLabel()
         self.live.setContentsMargins(14, 0, 8, 4)
@@ -307,6 +322,7 @@ class Overlay(QWidget):
         root.addWidget(self.prompter, 1)
         self._listening = self._voice = False
         self.pointer.hide()
+        self.eye.hide()
         self.set_listening(False)
         self.set_voice(False)
         self.set_web(False)
@@ -350,10 +366,12 @@ class Overlay(QWidget):
         if self._routing:
             add(t("Отвечать умной моделью"), self._toggle_smart, "", self.smart)
         add(t("Управлять голосом"), self.voice_requested.emit, "voice", self._voice)
+        add(t("Авто-снимок при изменении"), self.watch_requested.emit, "", self.watching)
         add(t("Клики сквозь окно"), self.click_through_requested.emit, "click_through", self.click_through)
         menu.addSeparator()
         add(t("Добавить снимок"), self.add_screenshot_requested.emit, "add_screenshot")
         add(t("Разобрать буфер"), self.clipboard_requested.emit, "ask_clipboard")
+        add(t("Экспорт в Anki (.csv)"), self.cards_requested.emit).setEnabled(bool(self.chat.turns))
         menu.addSeparator()
         add(t("Открыть {0}", APP_NAME), self.settings_requested.emit)
         return menu
@@ -392,6 +410,20 @@ class Overlay(QWidget):
         self._tip(self.cap, t("Научный поиск включён") if on else t("Научный поиск"), "scholar")
         self._paint_icons()
 
+    def set_watching(self, on: bool) -> None:
+        self.watching = on
+        self.eye.setVisible(on)
+        self._paint_icons()
+        self._refresh_status()
+
+    def _on_pins(self) -> None:
+        pinned = self.pins.turns()
+        for view in self.chat.turns:
+            view.set_pinned(any(view.turn is turn for turn in pinned))
+        self.pins.setVisible(bool(pinned) and not self.prompting)
+        self.layout().activate()
+        self._fit()
+
     def set_routing(self, enabled: bool) -> None:
         """Без автовыбора модель одна, и переключать нечего."""
         self._routing = enabled
@@ -420,6 +452,7 @@ class Overlay(QWidget):
             self.chat.renderer.masked = masked
             self.chat.renderer.code_size = max(7, size - 2)
             self.chat.set_look(font, theme.answer_css(size, masked), masked)
+            self.pins.set_look(font, theme.answer_css(size, masked), masked, max(7, size - 2))
         self._paint_icons()
         self.set_opacity(self.ui["opacity"])
         self.prompter.renderer.masked = masked
@@ -438,6 +471,7 @@ class Overlay(QWidget):
         self.more.setIcon(theme.icon("more", idle))
         self.cross.setIcon(theme.icon("close", idle))
         big = self.ui["expanded"]
+        self.pins.set_big(big)
         self.size_button.setIcon(theme.icon("shrink" if big else "expand", idle))
         self._tip(self.size_button, t("Маленькое окно") if big else t("Большое окно"), "expand")
         self.camera.setIcon(theme.icon("camera", idle))
@@ -455,6 +489,7 @@ class Overlay(QWidget):
             theme.icon("sound", c["listening"] if self._listening else idle)
         )
         self.mic.setIcon(theme.icon("mic", c["listening"]))
+        self.eye.setIcon(theme.icon("watch", c["listening"]))
         self.pointer.setIcon(theme.icon("pointer", c["warning"], True))
 
     def set_opacity(self, percent: float) -> None:
@@ -574,7 +609,9 @@ class Overlay(QWidget):
             return t("Отвечаю")
         if self._voice:
             return t("Жду команду голосом")
-        return t("Слушаю разговор") if self._listening else t("Готов")
+        if self._listening:
+            return t("Слушаю разговор")
+        return t("Слежу за экраном") if self.watching else t("Готов")
 
     def _show_model(self) -> None:
         parts = [self._mode(), self._model or t("модель не выбрана"), self._position]
@@ -596,6 +633,7 @@ class Overlay(QWidget):
         self._current = 0
         self._set_busy(False)
         self._position = ""
+        self.pins.clear()
         self.chat.reset()
         self._show_model()
         self._fit()
@@ -639,6 +677,11 @@ class Overlay(QWidget):
         self._fit()
         self.chat.to_end()
         self._feed_prompter()
+
+    def show_run(self, turn) -> None:
+        """Проверка кода началась или закончилась."""
+        if self.chat.refresh(turn):
+            self._fit()
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -767,7 +810,7 @@ class Overlay(QWidget):
         self._fitting = True
         try:
             wanted = 2 + self.bar.sizeHint().height() + self.chat.natural_height(self._current)
-            for part in (self.glass_row, self.live, self.bottom):
+            for part in (self.glass_row, self.pins, self.live, self.bottom):
                 if not part.isHidden():
                     wanted += part.sizeHint().height()
             if self._busy:
@@ -809,7 +852,7 @@ class Overlay(QWidget):
             self.save_geometry()
             self._home = QGuiApplication.screenAt(self.geometry().center()) or self.screen()
             self.prompting = True
-            for part in (self.bar, self.glass_row, self.chat, self.live, self.bottom):
+            for part in (self.bar, self.glass_row, self.pins, self.chat, self.live, self.bottom):
                 part.hide()
             self.prompter.show()
             self._feed_prompter()
@@ -821,6 +864,7 @@ class Overlay(QWidget):
         self.prompter.hide()
         self.bar.show()
         self.chat.show()
+        self.pins.setVisible(bool(self.pins.cards))
         self.live.setVisible(bool(self.live.full_text()))
         self.bottom.setVisible(not self.click_through)
         self.layout().activate()

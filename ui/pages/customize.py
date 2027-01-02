@@ -65,7 +65,7 @@ TABS = (  # значок, название, карточки
     ("sound", "Звук и голос", ("sound", "voice")),
     ("prompter", "Суфлёр", ("prompter",)),
     ("search", "Поиск и файлы", ("materials", "web", "scholar")),
-    ("window", "Окно и клавиши", ("window", "hotkeys")),
+    ("window", "Окно и клавиши", ("window", "capture", "hotkeys")),
     ("system", "Система", ("updates", "session")),
 )
 
@@ -111,6 +111,7 @@ class CustomizePage(Page):
             "routing": self._routing_card(),
             "spares": self._spare_card(),
             "window": self._window_card(),
+            "capture": self._capture_card(),
             "prompter": self._prompter_card(),
             "sound": self._sound_card(),
             "voice": self._voice_card(),
@@ -349,27 +350,12 @@ class CustomizePage(Page):
         self.clipboard = self._check(
             t("Замечать скопированный текст во время сессии"), self.config["clipboard_watch"]
         )
-        self.monitor = Combo()
-        self._list_monitors(
-            self.monitor, t("Тот, на котором курсор"), self.config["screen"]["monitor"]
-        )
-        self.monitor.currentIndexChanged.connect(self._touch)
-        self.detail = Combo()
-        for text, side in ((t("Экономно"), 1280), (t("Обычно"), 1920), (t("Мелкий текст"), 2880)):
-            self.detail.addItem(t("{0}, до {1} точек", text, side), side)
-        side = self.config["screen"]["max_side"]
-        if self.detail.findData(side) < 0:
-            self.detail.addItem(t("Своё, до {0} точек", side), side)
-        self.detail.setCurrentIndex(self.detail.findData(side))
-        self.detail.currentIndexChanged.connect(self._touch)
         card.row("", self.save_history, t("Прошлые вопросы и ответы видны на экране «История»"))
         card.row("", self.auto_export, t("Ответы и расшифровка разговора в формате .md"))
         card.row("", self.auto_summary, t("Краткий вывод в конце записи, ещё один запрос к модели"))
         card.row("", self.clipboard, t("Текст ждёт в памяти и уходит модели только по вашей команде"))
         card.advanced()
         card.row(t("Папка для файлов"), self._beside(self.export_dir, choose))
-        card.row(t("Снимать монитор"), self.monitor)
-        card.row(t("Чёткость снимка"), self.detail)
         self._sync_session()
         for box in (self.save_history, self.auto_export):
             box.toggled.connect(self._sync_session)
@@ -418,6 +404,51 @@ class CustomizePage(Page):
         card.row("", self.hidden, t("Окна не видны в Zoom, Teams и на записи. Проверить можно в «Помощи»"))
         card.row("", self.low_end, t("Для слабого ноутбука: без анимаций, снимки экрана менее чёткие"))
         card.row("", self.masked, t("Мелкий приглушённый текст без рамок, незаметный со стороны"))
+        return card
+
+    def _capture_card(self) -> Card:
+        screen = self.config["screen"]
+        card = Card(t("Снимки экрана"))
+        self.monitor = Combo()
+        self._list_monitors(
+            self.monitor, t("Тот, на котором курсор"), self.config["screen"]["monitor"]
+        )
+        self.monitor.currentIndexChanged.connect(self._touch)
+        self.detail = Combo()
+        for text, side in ((t("Экономно"), 1280), (t("Обычно"), 1920), (t("Мелкий текст"), 2880)):
+            self.detail.addItem(t("{0}, до {1} точек", text, side), side)
+        side = self.config["screen"]["max_side"]
+        if self.detail.findData(side) < 0:
+            self.detail.addItem(t("Своё, до {0} точек", side), side)
+        self.detail.setCurrentIndex(self.detail.findData(side))
+        self.detail.currentIndexChanged.connect(self._touch)
+        self.auto_shot = self._check(t("Авто-снимок при изменении"), screen["auto"])
+        self.auto_interval = self._spin(
+            QSpinBox(minimum=1, maximum=60, suffix=t(" с")), screen["auto_interval"]
+        )
+        self.auto_cooldown = self._spin(
+            QSpinBox(minimum=3, maximum=300, suffix=t(" с")), screen["auto_cooldown"]
+        )
+        self.auto_level = Combo()
+        for text, level in (
+            (t("Высокая: новая строка или окно"), 2), (t("Обычная: новый вопрос или слайд"), 5),
+            (t("Низкая: сменился почти весь экран"), 25),
+        ):
+            self.auto_level.addItem(text, level)
+        if self.auto_level.findData(screen["auto_level"]) < 0:
+            self.auto_level.addItem(f"{screen['auto_level']}%", screen["auto_level"])
+        self.auto_level.setCurrentIndex(self.auto_level.findData(screen["auto_level"]))
+        self.auto_level.currentIndexChanged.connect(self._touch)
+        card.row("", self.auto_shot, t(
+            "В начале сессии. Новый слайд или вопрос на экране сам уходит модели, каждый снимок — "
+            "отдельный запрос"
+        ))
+        card.row(t("Снимать монитор"), self.monitor)
+        card.row(t("Чёткость снимка"), self.detail)
+        card.advanced()
+        card.row(t("Проверять каждые"), self.auto_interval)
+        card.row(t("Снимать не чаще"), self.auto_cooldown, t("Один снимок за это время, даже если экран меняется чаще"))
+        card.row(t("Чувствительность"), self.auto_level)
         return card
 
     def _prompter_card(self) -> Card:
@@ -833,7 +864,9 @@ class CustomizePage(Page):
             past_sessions=self.past_sessions.isChecked(),
         )
         config["screen"].update(
-            monitor=self.monitor.currentData(), max_side=self.detail.currentData()
+            monitor=self.monitor.currentData(), max_side=self.detail.currentData(),
+            auto=self.auto_shot.isChecked(), auto_interval=self.auto_interval.value(),
+            auto_cooldown=self.auto_cooldown.value(), auto_level=self.auto_level.currentData(),
         )
         chosen = self.ui_language.currentData()
         if config["ui"]["language"] or chosen != i18n.current():  # пусто — язык Windows
@@ -1049,7 +1082,7 @@ class CustomizePage(Page):
         """Плитка на главной меняет тот же переключатель, что и здесь."""
         {
             "sound": self.listen_on_start, "web": self.web_on, "scholar": self.scholar_on,
-            "prompter": self.prompter_start,
+            "prompter": self.prompter_start, "watch": self.auto_shot,
         }[name].setChecked(on)
 
     def reveal(self, section: str) -> None:

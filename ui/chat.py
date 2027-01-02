@@ -76,6 +76,8 @@ class AnswerView(QTextBrowser):
     """Текст ответа. Высота равна содержимому, прокручивается вся лента."""
 
     copy_requested = pyqtSignal(int)
+    run_requested = pyqtSignal(int)
+    fix_requested = pyqtSignal(int)
 
     def __init__(self):
         super().__init__()
@@ -86,8 +88,11 @@ class AnswerView(QTextBrowser):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def _clicked(self, url: QUrl) -> None:
-        if url.scheme() == "copy" and url.path().isdigit():
-            self.copy_requested.emit(int(url.path()))
+        ask = {
+            "copy": self.copy_requested, "run": self.run_requested, "fix": self.fix_requested,
+        }.get(url.scheme())
+        if ask is not None and url.path().isdigit():
+            ask.emit(int(url.path()))
         else:
             open_link(url)
 
@@ -104,6 +109,9 @@ class TurnView(QWidget):
 
     copy_requested = pyqtSignal(str, str)  # текст, что скопировано
     retry_requested = pyqtSignal()
+    run_requested = pyqtSignal(object, int)  # вопрос и номер блока кода
+    fix_requested = pyqtSignal(object, int)
+    pin_requested = pyqtSignal(object)
 
     def __init__(self, turn, renderer: MarkdownRenderer):
         super().__init__()
@@ -111,6 +119,7 @@ class TurnView(QWidget):
         self.busy = True
         self._last = True
         self._width = 0
+        self._pin_colors = (theme.COLOR["text-muted"], theme.COLOR["accent"])
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 14)
         root.setSpacing(9)
@@ -145,6 +154,8 @@ class TurnView(QWidget):
 
         self.view = AnswerView()
         self.view.copy_requested.connect(self._copy_block)
+        self.view.run_requested.connect(lambda number: self.run_requested.emit(self.turn, number))
+        self.view.fix_requested.connect(lambda number: self.fix_requested.emit(self.turn, number))
         root.addWidget(self.view)
         self.sources = QLabel(objectName="sources", wordWrap=True)
         self.sources.setTextFormat(Qt.TextFormat.RichText)
@@ -165,6 +176,10 @@ class TurnView(QWidget):
         self._info = QLabel(objectName="info")
         foot.addWidget(self._copy)
         foot.addWidget(self._retry)
+        self.pin = tool(lambda: self.pin_requested.emit(self.turn))
+        self.pin.setCheckable(True)
+        self.set_pinned(False)
+        foot.addWidget(self.pin)
         foot.addWidget(self._info)
         foot.addStretch(1)
         root.addWidget(self._foot)
@@ -180,11 +195,20 @@ class TurnView(QWidget):
         color = theme.COLOR["masked-text" if masked else "text-muted"]
         self._copy.setIcon(theme.icon("copy", color))
         self._retry.setIcon(theme.icon("retry", color))
+        self._pin_colors = color, theme.COLOR["masked-text" if masked else "accent"]
+        self.set_pinned(self.pin.isChecked())
         self.render()
+
+    def set_pinned(self, pinned: bool) -> None:
+        self.pin.setChecked(pinned)
+        text = t("Открепить") if pinned else t("Закрепить вверху окна")
+        self.pin.setToolTip(text)
+        self.pin.setAccessibleName(text)
+        self.pin.setIcon(theme.icon("pin", self._pin_colors[pinned], pinned))
 
     def render(self) -> None:
         turn, masked = self.turn, self._renderer.masked
-        html = self._renderer.render(turn.answer)
+        html = self._renderer.render(turn.answer, None if self.busy else turn.runs)
         if self.busy and not turn.answer:
             html = f'<p style="color: {theme.COLOR["text-muted"]};">{escape(turn.stage or t("Думаю…"))}</p>'
         if turn.error:
@@ -207,6 +231,7 @@ class TurnView(QWidget):
         self._tag.setText(t(turn.kind))
         self._tag.setVisible(turn.kind != "Вопрос")
         self._copy.setVisible(bool(turn.answer))
+        self.pin.setVisible(bool(turn.answer))
         self._retry.setVisible(self._last)
         self._info.setText(turn.info())
         self._info.setToolTip("\n".join(turn.fragments))
@@ -312,6 +337,9 @@ class Chat(QScrollArea):
 
     copy_requested = pyqtSignal(str, str)
     retry_requested = pyqtSignal()
+    run_requested = pyqtSignal(object, int)
+    fix_requested = pyqtSignal(object, int)
+    pin_requested = pyqtSignal(object)
     turn_reached = pyqtSignal(int)  # пользователь сам долистал до этого ответа
 
     def __init__(self, welcome: QWidget):
@@ -362,12 +390,24 @@ class Chat(QScrollArea):
         view = TurnView(turn, self.renderer)
         view.copy_requested.connect(self.copy_requested)
         view.retry_requested.connect(self.retry_requested)
+        view.run_requested.connect(self.run_requested)
+        view.fix_requested.connect(self.fix_requested)
+        view.pin_requested.connect(self.pin_requested)
         self.turns.append(view)
         self._column.insertWidget(self._column.count() - 1, view, 0, Qt.AlignmentFlag.AlignHCenter)
         view.show()  # скрытое раскладка не считает, и прокрутка промахнулась бы
         self.show_note("")
         view.style(*self._look)
         self.relayout()
+
+    def refresh(self, turn) -> bool:
+        """Перерисовывает один ответ. Место чтения не меняется. False — его уже нет."""
+        for view in self.turns:
+            if view.turn is turn:
+                view.render()
+                self.relayout()
+                return True
+        return False
 
     def remove_last(self) -> None:
         self._drop(self.turns.pop())

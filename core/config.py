@@ -16,7 +16,7 @@ from core import i18n
 from core.i18n import t
 
 APP_NAME = "Marginel"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 FROZEN = bool(getattr(sys, "frozen", False))  # установлена как .exe, а не запущена из исходников
 
@@ -159,6 +159,10 @@ DEFAULTS: dict = {
     "screen": {
         "monitor": "",  # пусто — тот, на котором курсор
         "max_side": 1920,
+        "auto": False,  # снимать самому, когда экран изменился: включён ли в начале сессии
+        "auto_interval": 3,  # секунд между проверками
+        "auto_cooldown": 8,  # не чаще одного снимка за столько секунд
+        "auto_level": 5,  # какой процент картинки должен измениться
     },
     "ui": {
         "language": "",  # интерфейс: ru | kk | en, пусто — язык Windows
@@ -249,6 +253,9 @@ _RANGES = {
     ("ui", "prompter_shift"): PROMPTER_SHIFT,
     ("scholar", "results"): (3, 5),
     ("screen", "max_side"): (640, 4096),
+    ("screen", "auto_interval"): (1, 60),
+    ("screen", "auto_cooldown"): (3, 300),
+    ("screen", "auto_level"): (1, 60),
     ("web", "results"): (3, 5),
     ("audio", "rms_threshold"): (0.0005, 0.5),
     ("audio", "silence_seconds"): (0.3, 5),

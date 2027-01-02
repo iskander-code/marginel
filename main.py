@@ -22,11 +22,11 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, QProcess, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QCursor, QGuiApplication, QIcon, QImage
+from PyQt6.QtCore import QBuffer, QEvent, QIODevice, QLockFile, QObject, QProcess, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QCursor, QDesktopServices, QGuiApplication, QIcon, QImage
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
-from core import i18n, rag, scan, updates, voice, winapi
+from core import cards, i18n, rag, scan, updates, voice, winapi
 from core.audio_listener import AudioListener, local_whisper_available
 from core.config import APP_DIR, APP_NAME, BREVITY, DATA_DIR, FROZEN, PROFILE_NAMES, Config, is_local
 from core.follow import SpeechFollower, match
@@ -36,13 +36,16 @@ from core.i18n import decimal, plural, t
 from core.knowledge import KnowledgeBase, notes, refresh
 from core.llm_client import LLMClient, describe_error, fetch_models, has_image, short_name
 from core.lookup import Found, Lookup, Needs
+from core.sandbox import CodeRunner, Run
 from core.scholar_search import PROVIDERS as CATALOGS
 from core.scholar_search import Paper
 from core.scholar_search import context as papers_context
 from core.scholar_search import used as used_papers
+from core.screen_watch import ScreenWatcher, monitor_at
 from core.web_search import PROVIDERS, Source, context, find_links, used
 from ui import theme
 from ui.launcher import Launcher
+from ui.markdown import runnable
 from ui.overlay import Overlay
 
 log = logging.getLogger("overlay")
@@ -161,6 +164,8 @@ class Turn:
     scholar: bool = False  # найти статьи попросили голосом
     papers: list[Paper] = field(default_factory=list)
     fragments: list[str] = field(default_factory=list)  # из каких материалов и сколько взято
+    runs: dict[int, Run] = field(default_factory=dict)  # итоги проверки кода по блокам
+    auto: bool = False  # снимок сделан сам, пользователь ни о чём не спрашивал
     mixed: int = 0  # сколько фрагментов материалов ушло с вопросом
 
     def info(self) -> str:
@@ -180,6 +185,8 @@ class Controller(QObject):
     crashed = pyqtSignal(str)
     connection_checked = pyqtSignal(object, list, str)
     shot_ready = pyqtSignal(object, str, str, bool)  # разговор, снимок, ошибка, отправить сразу
+    auto_shot_ready = pyqtSignal(object, str, object)  # разговор, снимок, с чем сравнивать дальше
+    cards_ready = pyqtSignal(str, int, str)  # файл, сколько карточек, ошибка
     knowledge_ready = pyqtSignal(int, object, object)
 
     def __init__(self, app: QApplication, config: Config | None = None):
@@ -241,6 +248,13 @@ class Controller(QObject):
         self._knowledge_number = 0
         self.knowledge_ready.connect(self._on_knowledge)
         self.shot_ready.connect(self._on_shot)
+        self.auto_shot_ready.connect(self._on_auto_shot)
+        self.cards_ready.connect(self._on_cards)
+        self.runners: dict[CodeRunner, tuple] = {}  # проверка → вопрос и номер блока
+        self.watcher: ScreenWatcher | None = None
+        self.old_watchers: set[ScreenWatcher] = set()
+        self._watch_used: tuple = ()
+        self._card_maker: LLMClient | None = None
 
         self._build_overlay()
         self._build_launcher()
@@ -271,6 +285,10 @@ class Controller(QObject):
         self.overlay.screenshot_requested.connect(self.ask_screenshot)
         self.overlay.add_screenshot_requested.connect(self.add_screenshot)
         self.overlay.shown.connect(self._on_overlay_shown)
+        self.overlay.watch_requested.connect(self.toggle_watch)
+        self.overlay.cards_requested.connect(lambda: self.make_cards(self.session))
+        self.overlay.run_requested.connect(self.run_code)
+        self.overlay.fix_requested.connect(self.fix_code)
         self.overlay.set_keys(self.config["hotkeys"])
         self.overlay.clipboard_requested.connect(self.ask_clipboard)
         self.overlay.stop_requested.connect(self.stop_answer)
@@ -299,6 +317,7 @@ class Controller(QObject):
         home.language_selected.connect(self.select_language)
         home.files_changed.connect(self.set_files)
         home.starter_changed.connect(self.launcher.customize.set_starter)
+        self.launcher.history.cards_requested.connect(self.make_cards)
         customize = self.launcher.customize
         customize.changed.connect(self.apply_settings)
         customize.opacity_changed.connect(self.set_opacity)
@@ -369,6 +388,7 @@ class Controller(QObject):
             self.overlay.set_smart(False)
             self.overlay.set_web(self.config["web"]["enabled"])
             self.overlay.set_scholar(self.config["scholar"]["enabled"])
+            self.launcher.offer("")
             if self.config["materials"]["past_sessions"]:
                 self.load_knowledge()  # могла появиться запись прошлой сессии
             self._show_next_model()
@@ -382,11 +402,15 @@ class Controller(QObject):
             self.start_listening()
         if fresh and self.config["voice"]["with_session"]:
             self.start_voice()
+        if fresh and self.config["screen"]["auto"]:
+            self.toggle_watch()
 
     def end_session(self) -> None:
         if not self.session:
             return
         session, self.session = self.session, None
+        self.overlay.set_watching(False)
+        self._sync_watch()
         self.stop_voice()
         self.stop_listening()
         self.clear()
@@ -399,6 +423,11 @@ class Controller(QObject):
         self.launcher.open("home")
         self.launcher.present()
         self._export(session)
+        if session["items"] and not self._card_maker and not self.config.llm_problem():
+            self.launcher.offer(
+                t("Сделать из этой сессии карточки для запоминания? Это один запрос к модели."),
+                t("Экспорт в Anki (.csv)"), lambda: self.make_cards(session),
+            )
 
     def _export(self, session: dict, summary: bool = True) -> None:
         """Пишет запись сессии в .md сразу, а итог дописывает, когда он готов."""
@@ -520,6 +549,7 @@ class Controller(QObject):
         if self._materials_settings() != self._materials_used:
             self._materials_used = self._materials_settings()
             self.load_knowledge()
+        self._sync_watch()
 
     def set_prompt(self, text: str) -> None:
         self.config["system_prompt"] = text
@@ -726,6 +756,7 @@ class Controller(QObject):
     def _on_overlay_shown(self, visible: bool) -> None:
         if self.hotkeys:
             self.hotkeys.set_window(visible)
+        self._sync_watch()
 
     def _on_recording(self, active: bool) -> None:
         # Пока записывается новое сочетание, старые не должны срабатывать.
@@ -954,7 +985,12 @@ class Controller(QObject):
     def _capture(self, send: bool) -> None:
         if not self.session:
             self.start_session()
-        talk, settings = self._talk, self.config["screen"]
+        talk = self._talk
+        self._encode(lambda url, error: self.shot_ready.emit(talk, url, error, send))
+
+    def _encode(self, ready) -> None:
+        """Снимает экран и сжимает снимок в фоне. ready(снимок, ошибка) зовётся из того же фона."""
+        settings = self.config["screen"]
         image, side, quality = grab_screen(settings["monitor"]), settings["max_side"], 88
         if self.config["ui"]["low_end"]:
             side, quality = min(side, LITE_SIDE), LITE_QUALITY
@@ -966,7 +1002,7 @@ class Controller(QObject):
             except Exception as exc:
                 error = t("Скриншот не получен: {0}", exc)
             try:
-                self.shot_ready.emit(talk, url, error, send)
+                ready(url, error)
             except RuntimeError:
                 pass  # приложение закрывается
 
@@ -996,6 +1032,186 @@ class Controller(QObject):
         else:
             self._show_attached()
             self.overlay.notice(t("Снимков: {0}. Добавьте ещё или задайте вопрос", len(self.shots)), 2500)
+
+    # --- снимок при изменении экрана -----------------------------------------
+
+    def toggle_watch(self) -> None:
+        if not self.session:
+            return
+        on = not self.overlay.watching
+        if on and not winapi.is_capture_hidden(int(self.overlay.winId())):
+            # Иначе программа снимала бы свои же ответы и отвечала на них без конца.
+            self.overlay.notice(t("Авто-снимок работает, только пока окна скрыты от записи экрана"), 5000)
+            return
+        self.overlay.set_watching(on)
+        self._sync_watch()
+        self.overlay.notice(
+            t("Экран снимается сам, когда меняется") if on else t("Авто-снимок выключен"), 2500
+        )
+
+    def _sync_watch(self) -> None:
+        """Поток живёт, только пока режим включён и окно на экране."""
+        screen = self.config["screen"]
+        if self.overlay.watching and not self.config["ui"]["hide_from_capture"]:
+            self.overlay.set_watching(False)
+        needed = bool(
+            self.overlay.watching and self.session and not self._closing and self.overlay.isVisible()
+        )
+        area = None
+        for found in QGuiApplication.screens():
+            if screen["monitor"] and found.name() == screen["monitor"]:
+                corner = found.geometry().topLeft()  # угол монитора Qt не масштабирует
+                area = monitor_at(corner.x(), corner.y())
+        used = (area, screen["auto_interval"], screen["auto_cooldown"], screen["auto_level"])
+        if self.watcher and (not needed or used != self._watch_used):
+            self.watcher.stop()
+            self.old_watchers.add(self.watcher)  # держим ссылку, пока поток не завершится
+            self.watcher = None
+        if needed and not self.watcher:
+            self._watch_used = used
+            self.watcher = ScreenWatcher(*used, self)
+            self.watcher.changed.connect(self._on_screen_changed)
+            self.watcher.finished.connect(self._on_watcher_finished)
+            self.watcher.start(QThread.Priority.LowPriority)
+
+    def _on_watcher_finished(self) -> None:
+        watcher = self.sender()
+        self.old_watchers.discard(watcher)
+        if watcher is self.watcher:
+            self.watcher = None
+        watcher.deleteLater()
+
+    def _auto_waits(self) -> bool:
+        """Ответ, который ещё пишется, и начатый вопрос важнее. Слежение сообщит снова."""
+        return bool(self.request or self.shots)
+
+    def _on_screen_changed(self, frame: bytes) -> None:
+        if self.sender() is self.watcher and self.session and not self._auto_waits():
+            talk, watcher = self._talk, self.watcher
+
+            def ready(url: str, _error: str) -> None:
+                self.auto_shot_ready.emit(talk, url, (watcher, frame))
+
+            self._encode(ready)
+
+    def _on_auto_shot(self, talk, url: str, source: tuple) -> None:
+        watcher, frame = source
+        if not url or talk is not self._talk or watcher is not self.watcher or self._auto_waits():
+            return
+        if self.config.llm_problem("smart"):
+            self.toggle_watch()  # без модели снимать незачем, а причину покажет _send
+        watcher.accept(frame)
+        content = [
+            text_part(
+                "Экран изменился, вот новый скриншот. Ответь на вопрос или реши задачу на нём. "
+                "Если их нет, одной фразой скажи, что на экране."
+            ),
+            {"type": "image_url", "image_url": {"url": url}},
+        ]
+        self._send(content, "Экран", plural(1, "снимок", "снимка", "снимков"), t("Снимок экрана"), "", auto=True)
+
+    # --- проверка кода -------------------------------------------------------
+
+    def run_code(self, turn: Turn, number: int) -> None:
+        """Запускает блок кода из ответа в отдельном процессе с пониженными правами."""
+        language, code = runnable(turn.answer).get(number, ("", ""))
+        if not language or number in turn.runs and turn.runs[number].state == "running":
+            return
+        turn.runs[number] = Run()
+        runner = CodeRunner(language, code, self)
+        self.runners[runner] = (turn, number)
+        runner.done.connect(self._on_run)
+        runner.finished.connect(self._on_runner_finished)
+        runner.start()
+        self.overlay.show_run(turn)
+
+    def _on_run(self, run: Run) -> None:
+        turn, number = self.runners[self.sender()]
+        turn.runs[number] = run
+        self.overlay.show_run(turn)
+
+    def _on_runner_finished(self) -> None:
+        runner = self.sender()
+        self.runners.pop(runner, None)
+        runner.deleteLater()
+
+    def fix_code(self, turn: Turn, number: int) -> None:
+        run, found = turn.runs.get(number), runnable(turn.answer).get(number)
+        if not run or run.state != "error" or not found:
+            return
+        language, code = found
+        name = "python" if language == "python" else "javascript"
+        text = (
+            f"Этот код при запуске завершился ошибкой. Исправь его и пришли целиком.\n\n"
+            f"```{name}\n{code.rstrip()}\n```\n\nОшибка:\n```\n{run.details or run.error}\n```"
+        )
+        shown = t("Почини код: {0}", run.error)
+        self._send([text_part(text)], "Вопрос", shown, shown, "", topic=run.error)
+
+    # --- карточки для запоминания ----------------------------------------------
+
+    def make_cards(self, session: dict | None) -> None:
+        """Один запрос к модели, из ответа — файл .csv в папке сессий."""
+        if not session or self._card_maker:
+            return
+        problem = self.config.llm_problem()
+        if problem or not (session["items"] or session["transcript"] or self.turns):
+            self._tell_cards(problem or t("В этой сессии пока нет ответов."))
+            return
+        if session is self.session and not session["items"]:  # история выключена: берём с экрана
+            session = {**session, "items": [
+                {"time": session["started"], "kind": x.kind, "question": x.question, "answer": x.answer,
+                 "model": x.model} for x in self.turns if x.answer
+            ]}
+        client, parts = LLMClient(self), []
+        self._card_maker = client
+        folder = self.config.export_dir()
+
+        def finished(_rid: int) -> None:
+            def work():
+                path, count, error = "", 0, ""
+                try:
+                    found = cards.parse("".join(parts))
+                    count = len(found)
+                    if found:
+                        path = str(cards.save(found, folder))
+                except OSError as exc:
+                    error = t("Не удалось сохранить файл: {0}", exc)
+                try:
+                    self.cards_ready.emit(path, count, error)
+                except RuntimeError:
+                    pass  # приложение закрывается
+
+            threading.Thread(target=work, daemon=True).start()
+
+        client.chunk.connect(lambda _rid, text: parts.append(text))
+        client.rerouted.connect(lambda *_: parts.clear())
+        client.finished.connect(finished)
+        client.failed.connect(lambda _rid, text: self._on_cards("", 0, text.splitlines()[0]))
+        self._tell_cards(t("Готовлю карточки…"))
+        self.launcher.history.cards.setEnabled(False)
+        client.ask(self.config.routes(), cards.messages(session), *self._limits())
+
+    def _tell_cards(self, text: str, button: str = "", action=None) -> None:
+        self.launcher.offer(text, button, action)
+        if self.session and self.overlay.isVisible():
+            self.overlay.notice(text, 5000)
+
+    def _on_cards(self, path: str, count: int, error: str) -> None:
+        if self._card_maker:
+            self._card_maker.deleteLater()
+            self._card_maker = None
+        self.launcher.history.cards.setEnabled(True)
+        if error:
+            self._tell_cards(t("Карточки не готовы: {0}", error))
+        elif not path:
+            self._tell_cards(t("Модель не нашла, что запоминать в этой сессии."))
+        else:
+            made = plural(count, "карточка", "карточки", "карточек")
+            self._tell_cards(
+                t("Готово, {0}: {1}", made, Path(path).name), t("Открыть папку"),
+                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent))),
+            )
 
     # --- запросы к модели --------------------------------------------------
 
@@ -1122,7 +1338,7 @@ class Controller(QObject):
         # На снимке вопрос не виден поиску: опираемся на прошлые вопросы.
         query = turn.query or " ".join(past.question for past in self.turns[-3:])
         # Новый ответ не отбирает экран, если пользователь перечитывает старый, а вопрос не его.
-        follow = turn.kind != "Услышано" or self._on_latest()
+        follow = not (turn.kind == "Услышано" or turn.auto) or self._on_latest()
         turn.model, turn.role = routes[0]["model"], routes[0]["role"]
         self.turns.append(turn)
         self._forget_shots()
@@ -1730,8 +1946,13 @@ class Controller(QObject):
         if self.indexer:
             self.indexer.cancel()
             self.old_indexers.add(self.indexer)
-        for client in self.summaries:
-            client.cancel()
+        for client in [*self.summaries, self._card_maker]:
+            if client:
+                client.cancel()
+        self.overlay.set_watching(False)
+        self._sync_watch()
+        for runner in list(self.runners):
+            runner.cancel()
         self.stop_voice()
         self.stop_listening()
         if self.session:
@@ -1740,7 +1961,7 @@ class Controller(QObject):
             listener.wait(3000)
         for lookup in list(self.old_lookups):
             lookup.wait(1000)
-        for thread in [*self.old_indexers, *self.old_followers]:
+        for thread in [*self.old_indexers, *self.old_followers, *self.old_watchers, *self.runners]:
             thread.wait(1000)
         self.overlay.save_geometry()
         error = self.config.save()

@@ -110,6 +110,18 @@ class Launcher(QWidget):
         line.addWidget(self.update_button)
         self.update_bar.hide()
         main.addWidget(self.update_bar)
+        # Сообщение с действием: сделать карточки, открыть папку.
+        self.offer_bar = QWidget()
+        line = QHBoxLayout(self.offer_bar)
+        line.setContentsMargins(32, 0, 32, 8)
+        self.offer_text = label("", "muted", True)
+        self.offer_button = Button("")
+        self.offer_button.clicked.connect(self._take_offer)
+        self._offer = None
+        line.addWidget(self.offer_text, 1)
+        line.addWidget(self.offer_button)
+        self.offer_bar.hide()
+        main.addWidget(self.offer_bar)
         main.addWidget(self.stack, 1)
         grip = QSizeGrip(self)
         grip.setFixedSize(14, 14)
@@ -157,6 +169,8 @@ class Launcher(QWidget):
     def _open_index(self, index: int) -> None:
         self.customize.flush()
         self.notice.hide()
+        if self._offer:
+            self.offer("")
         self.stack.setCurrentIndex(index)
         if index == 0:
             self.home_shown.emit()
@@ -164,6 +178,18 @@ class Launcher(QWidget):
     def show_notice(self, text: str) -> None:
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
+
+    def offer(self, text: str, button: str = "", action=None) -> None:
+        """Строка с кнопкой. Без кнопки — только ход работы, без текста — спрятать."""
+        self.offer_text.setText(text)
+        self.offer_button.setText(button)
+        self.offer_button.setVisible(bool(button))
+        self._offer = action
+        self.offer_bar.setVisible(bool(text))
+
+    def _take_offer(self) -> None:
+        if self._offer:
+            self._offer()
 
     def offer_update(self, version: str) -> None:
         self.update_text.setText(

@@ -843,6 +843,139 @@ class AppTest(unittest.TestCase):
         self.o.show()
         self.assertEqual(script.offset, 0)
 
+    def answers(self, text):
+        """Поддельный сервер отвечает этим текстом до конца теста."""
+        code = fake.CODE[:]
+        fake.CODE[:] = [text]
+        self.addCleanup(fake.CODE.__setitem__, slice(None), code)
+
+    def test_code_is_checked_and_fixed(self):
+        self.answers("```python\nprint(6 * 7)\n```\n\n```python\n1 / 0\n```\n\n```text\nx\n```\n")
+        self.ask("код")
+        turn, view = self.c.turns[-1], self.o.chat.turns[-1].view
+        self.assertEqual(view.toHtml().count('href="run:'), 2)
+        for link in ("run:0", "run:1", "run:2", "run:9"):
+            view.anchorClicked.emit(QUrl(link))
+        self.assertIn("Проверяю…", view.toPlainText())
+        self.assertTrue(pump(15, lambda: [r.state for r in turn.runs.values()] == ["ok", "error"]))
+        self.assertIn("OK", view.toPlainText())
+        self.assertIn("42", view.toPlainText())
+        self.assertIn("ZeroDivisionError", view.toPlainText())
+        self.assertNotIn('href="fix:0"', view.toHtml())
+        view.anchorClicked.emit(QUrl("fix:1"))
+        self.ready()
+        sent = str(fake.chats()[-1]["messages"][-1]["content"])
+        self.assertIn("1 / 0", sent)
+        self.assertIn("ZeroDivisionError", sent)
+        self.assertTrue(pump(5, lambda: not self.c.runners))
+
+    def test_no_node_is_said_plainly(self):
+        self.answers("```js\nconsole.log(1)\n```\n")
+        self.ask("код")
+        with mock.patch("core.sandbox._on_path", return_value=""):
+            self.o.chat.turns[-1].view.anchorClicked.emit(QUrl("run:0"))
+            self.assertTrue(pump(5, lambda: self.c.turns[-1].runs[0].state == "missing"))
+        self.assertIn("nodejs.org", self.o.chat.turns[-1].view.toPlainText())
+        self.assertNotIn('href="fix:', self.o.chat.turns[-1].view.toHtml())
+
+    def test_pins_stay_above_the_chat(self):
+        for text in ("первый", "второй", "третий"):
+            self.ask(text)
+        pins, views = self.o.pins, self.o.chat.turns
+        self.assertFalse(pins.isVisible())
+        views[0].pin.click()
+        views[1].pin.click()
+        self.assertTrue(pins.isVisible())
+        views[2].pin.click()  # третья заменяет самую старую
+        self.assertEqual([x.question for x in pins.turns()], ["второй", "третий"])
+        self.assertEqual([v.pin.isChecked() for v in views], [False, True, True])
+        self.ask("ещё")
+        self.assertEqual(len(pins.cards), 2)
+        pump(0.1)
+        high = pins.height()
+        pins.cards[0].fold.click()
+        pump(0.1)
+        self.assertLess(pins.height(), high)
+        self.assertGreater(self.o.chat.height(), 100)
+        self.assertTrue(winapi.is_capture_hidden(int(self.o.winId())))
+        self.key("prompter")
+        self.assertFalse(pins.isVisible())
+        self.key("prompter")
+        self.assertTrue(pins.isVisible())
+        pins.cards[0].cross.click()
+        self.assertEqual([x.question for x in pins.turns()], ["третий"])
+        self.assertFalse(views[1].pin.isChecked())
+        self.c.clear()
+        self.assertFalse(pins.isVisible() or pins.cards)
+
+    def test_screen_is_sent_only_when_it_changes(self):
+        frames = {"now": bytes(160 * 90)}
+        before = dict(self.c.config["screen"])
+        self.addCleanup(self.c.config["screen"].update, before)
+        self.c.config["screen"].update(auto_interval=0.05, auto_cooldown=0.3)
+        self.assertIsNone(self.c.watcher)
+        with (
+            mock.patch("core.screen_watch.preview", side_effect=lambda _area: frames["now"]),
+            mock.patch("core.screen_watch.SETTLE", 0.05),
+        ):
+            self.menu_item("Авто-снимок при изменении").trigger()
+            self.assertTrue(self.c.watcher.isRunning() and self.o.eye.isVisible())
+            pump(0.5)
+            self.assertEqual(self.c.turns, [])  # картинка та же
+            frames["now"] = bytes(160 * 88) + b"\xff" * 320  # мелочь: часы, курсор
+            pump(0.4)
+            self.assertEqual(self.c.turns, [])
+            frames["now"] = b"\xff" * (160 * 90)
+            self.assertTrue(pump(4, lambda: len(self.c.turns) == 1))
+            self.ready()
+            self.assertIn("image_url", str(fake.chats()[-1]["messages"]))
+            pump(0.6)
+            self.assertEqual(len(self.c.turns), 1)
+            self.c.config.llm["model"] = "slow"  # пока ответ пишется, снимок его не перебивает
+            self.o.asked.emit("мой вопрос")
+            frames["now"] = bytes(160 * 90)
+            pump(0.5)
+            self.assertEqual(len(self.c.turns), 2)
+            self.ready()
+            self.assertTrue(pump(4, lambda: len(self.c.turns) == 3))
+            self.o.hide()  # окно спрятано — экран не смотрим
+            self.assertIsNone(self.c.watcher)
+            self.o.show()
+            self.assertIsNotNone(self.c.watcher)
+            self.o.eye.click()
+            self.assertIsNone(self.c.watcher)
+            self.assertTrue(pump(3, lambda: not self.c.old_watchers))
+
+    def test_no_watching_without_protection(self):
+        self.c.guard.set_enabled(False)
+        self.addCleanup(self.c.guard.set_enabled, True)
+        self.c.toggle_watch()
+        self.assertFalse(self.o.watching or self.c.watcher)
+        self.assertIn("скрыты", self.o.model.full_text())
+        self.o._notice_timer.stop()  # сообщение не должно дожить до следующего теста
+
+    def test_cards_for_anki(self):
+        folder = DIR / "cards"
+        self.c.config["export_dir"] = str(folder)
+        self.addCleanup(self.c.config.__setitem__, "export_dir", "")
+        self.ask("что такое GIL")
+        launcher, session = self.c.launcher, self.c.session
+        self.c.end_session()
+        self.assertTrue(launcher.offer_bar.isVisible())
+        self.answers('Вот:\n```json\n[{"q": "Что; это?", "a": "Он \\"лок\\"\\nдва"}, {"q": "#x", "a": 1}]\n```')
+        launcher.offer_button.click()
+        self.assertFalse(launcher.history.cards.isEnabled())
+        self.assertTrue(pump(6, lambda: launcher.offer_button.text() == "Открыть папку"))
+        self.assertTrue(launcher.history.cards.isEnabled())
+        path, = folder.glob("anki_*.csv")
+        self.assertEqual(path.read_bytes().decode("utf-8"), '"Что; это?";"Он ""лок""\nдва"\n"#x";1\n')
+        self.assertIn("2 карточки", launcher.offer_text.text())
+        self.answers("[]")
+        self.c.make_cards(session)
+        self.assertTrue(pump(6, lambda: not self.c._card_maker))
+        self.assertIn("не нашла", launcher.offer_text.text())
+        self.assertEqual(len(list(folder.glob("anki_*"))), 1)
+
     def test_prompter_asks_in_place(self):
         script, prompter = self.prompter(), self.o.prompter
         panel, field, place = prompter.panel, prompter.panel.field, self.o.geometry()

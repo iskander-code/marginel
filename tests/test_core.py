@@ -923,5 +923,60 @@ class HotkeyTest(unittest.TestCase):
         self.assertLess(worst, 0.5)
 
 
+class SandboxTest(unittest.TestCase):
+    """Код из ответа не должен навредить компьютеру и узнать ключи."""
+
+    def check(self, code, language="python", seconds=5.0):
+        from core.sandbox import CodeRunner
+
+        found = []
+        runner = CodeRunner(language, code, seconds=seconds)
+        runner.done.connect(found.append)
+        runner.run()
+        return found[0]
+
+    def test_results(self):
+        self.assertEqual((self.check("print('привет')").state, self.check("print('привет')").output), ("ok", "привет"))
+        run = self.check("def f():\n    return 1 / 0\nf()")
+        self.assertEqual((run.state, run.error), ("error", "ZeroDivisionError: division by zero"))
+        self.assertIn("line 2", run.details)
+
+    def test_limits(self):
+        self.assertIn("1 с", self.check("while True: pass", seconds=1.0).error)
+        self.assertIn("вывода", self.check("while True: print('x' * 99)").error)
+        self.assertIn("MemoryError", self.check("x = bytearray(3 * 1024 ** 3)").error)
+
+    def test_files_and_keys_are_safe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mine = Path(folder) / "mine.txt"
+            mine.write_text("цел", encoding="utf-8")
+            for code in (f"open({str(mine)!r}, 'w')", f"import os; os.remove({str(mine)!r})"):
+                run = self.check(code)
+                self.assertIn("PermissionError", run.error)
+                self.assertNotIn(Path.home().name + "\\", run.details)  # имя пользователя не уходит
+            self.assertEqual(mine.read_text(encoding="utf-8"), "цел")
+        with mock.patch.dict("os.environ", {"SOME_API_KEY": "secret"}):
+            self.assertEqual(self.check("import os; print('SOME_API_KEY' in os.environ)").output, "False")
+
+    def test_cards(self):
+        from core import cards
+
+        broken = 'Список: [{"q": "a;b", "a": "c"}, {"q": "", "a": "x"}, {"z": 1}, {"q": "a;b", "a": "d"}, {"q": "обрыв'
+        self.assertEqual(cards.parse(broken), [("a;b", "c")])
+        self.assertEqual(cards.parse("не список"), [])
+        rows = [('say "hi"', "1\r\n2"), ("#include", "x")]
+        text = cards.to_csv(rows)
+        import csv
+        import io
+
+        self.assertEqual(list(csv.reader(io.StringIO(text), delimiter=";")), [['say "hi"', "1\n2"], ["#include", "x"]])
+        self.assertTrue(text.splitlines()[-1].startswith('"#include"'))
+
+    def test_screen_difference(self):
+        from core.screen_watch import STEP, difference
+
+        self.assertEqual(difference(bytes(100), bytes([STEP] * 100)), 0)  # сжатие и сглаживание
+        self.assertEqual(difference(bytes(100), b"\xff" * 5 + bytes(95)), 5)
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QPlainTextEdit, QSizePolicy, QVBoxLayout,
+    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QPlainTextEdit, QSizePolicy, QVBoxLayout,
 )
 
 from core.config import BREVITY, LANGUAGES, Config
@@ -57,20 +57,23 @@ class HomePage(Page):
         self.body.addWidget(self.hint)
 
         self.body.addWidget(label(t("Включить на старте"), "h2"))
-        tiles = QHBoxLayout()
+        tiles = QGridLayout()
         tiles.setSpacing(10)
         self.starters: dict[str, Tile] = {}
-        for name, icon, title, tip in (
+        for number, (name, icon, title, tip) in enumerate((
             ("sound", "sound", t("Звук"), t("Слышит разговор и отвечает на вопросы из него")),
             ("web", "globe", t("Поиск в сети"), t("Перед ответом ищет свежие данные в интернете")),
             ("scholar", "scholar", t("Статьи"), t("Перед ответом ищет научные статьи")),
             ("prompter", "prompter", t("Суфлёр"), t("Ответ едет полоской у камеры, как у телеведущих")),
-        ):
+            ("watch", "watch", t("Авто-снимок"), t("Сам снимает экран, когда на нём новый слайд или вопрос")),
+        )):
             tile = Tile(icon, title)
             tile.setToolTip(tip)
             tile.toggled.connect(lambda on, n=name: self._switch(n, on))
             self.starters[name] = tile
-            tiles.addWidget(tile, 1)
+            # Три плитки в первом ряду, две во втором, ряды одной ширины.
+            row, wide = (0, 2) if number < 3 else (1, 3)
+            tiles.addWidget(tile, row, (number - 3 * row) * wide, 1, wide)
         self.body.addLayout(tiles)
 
         style = Card(t("Как отвечать"))
@@ -142,7 +145,7 @@ class HomePage(Page):
         for name, on in (
             ("sound", self.config["audio"]["listen_on_start"]), ("web", self.config["web"]["enabled"]),
             ("scholar", self.config["scholar"]["enabled"]),
-            ("prompter", self.config["ui"]["prompter_on_start"]),
+            ("prompter", self.config["ui"]["prompter_on_start"]), ("watch", self.config["screen"]["auto"]),
         ):
             tile = self.starters[name]
             tile.blockSignals(True)
