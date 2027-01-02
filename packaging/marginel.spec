@@ -60,9 +60,10 @@ a = Analysis(
     excludes=EXCLUDES,
 )
 # Файлы, которые PyInstaller берёт вместе с библиотеками, а программа не открывает:
-# программный OpenGL, переводы и лишние форматы картинок Qt, описания типов, списки файлов пакетов.
+# программный OpenGL, переводы и лишние форматы картинок Qt, описания типов, списки файлов пакетов,
+# и части самой Windows, которые попадают в сборку на сервере GitHub.
 UNUSED = re.compile(
-    r"opengl32sw|Qt6(Pdf|Network|Qml|Quick)|/translations/|/platforms/q(minimal|offscreen)"
+    r"^api-ms-win-|^ucrtbase\.dll$|opengl32sw|Qt6(Pdf|Network|Qml|Quick)|/translations/|/platforms/q(minimal|offscreen)"
     r"|/imageformats/q(pdf|gif|icns|tga|tiff|wbmp|webp)|/generic/|/styles/"
     r"|lxml/isoschematron/|\.dist-info/(RECORD|INSTALLER|WHEEL|REQUESTED|sboms/)|\.pyi$|__pycache__"
 )
